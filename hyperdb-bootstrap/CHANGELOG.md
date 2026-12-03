@@ -11,11 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **`Platform::LinuxArm64` (`linux-arm64`, `aarch64-unknown-linux-gnu`).**
   `Platform::current()` now resolves 64-bit ARM Linux hosts, and the builtin pin
-  carries the `manylinux2014_aarch64` wheel tag. The pin has no aarch64 digest
-  yet (no wheel exists at the pinned version), so use
-  `download --version <v>` with a release that ships one (first available:
-  `0.0.27426`); `verify` reports the platform as "not yet published" rather than
-  failing. `Platform` is an exhaustive public enum, so downstream `match`es on
+  carries the `manylinux2014_aarch64` wheel tag and sha256 (pin bumped to
+  `0.0.27579`, the first full release with an aarch64 wheel). `verify` reports
+  a platform with no pinned digest and no published wheel as "not yet
+  published" rather than failing. `Platform` is an exhaustive public enum, so downstream `match`es on
   it need a new arm.
 
 ### Fixed

@@ -127,11 +127,11 @@ must be on `PATH`; minimal container images often need it installed.
 
 Any other `(OS, ARCH)` errors out with a clear message.
 
-`linux-arm64` is staged ahead of its first pinned release: aarch64 wheels were
-first published at `0.0.27426` (a Linux-only upload), so the pin carries the
-tag but no digest, and `verify` reports the platform as "not yet published"
-instead of failing. On an ARM host use `download --version 0.0.27426` until the
-pin moves to a release that ships an aarch64 wheel.
+`linux-arm64` is pinned with a digest like the other platforms (aarch64 wheels
+first appeared at `0.0.27426`; the pin carries them from `0.0.27579`). A
+platform that pins a digest but is missing from PyPI is a hard `verify`
+failure; a platform with no pinned digest and no published wheel is reported as
+"not yet published" instead.
 
 The wheel tags are pin *data*, not constants in the Rust source: they aren't
 guaranteed stable across releases (arm64 wheels only exist from `0.0.19484`,
