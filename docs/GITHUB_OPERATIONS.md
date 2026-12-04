@@ -130,6 +130,7 @@ verify-ci       ← checks that CI passed for this commit (gh api check-runs)
 |---|---|---|---|
 | `darwin-arm64` | `macos-26` | `aarch64-apple-darwin` | `macos-arm64` |
 | `linux-x64-gnu` | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | `linux-x86_64` |
+| `linux-arm64-gnu` | `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` | `linux-arm64` |
 | `win32-x64-msvc` | `windows-2025` | `x86_64-pc-windows-msvc` | `windows-x86_64` |
 
 `darwin-x64` (Intel macOS) is currently disabled — `macos-13` GHA
@@ -145,6 +146,7 @@ Intel-Mac users must build from source.
 | `hyperdb-mcp` | Main (bin shim) | `bin.js` — detects platform, sets `HYPERD_PATH`, spawns native binary |
 | `hyperdb-mcp-darwin-arm64` | Platform | `hyperdb-mcp` + `hyperd` + `LICENSE-HYPERD` |
 | `hyperdb-mcp-linux-x64-gnu` | Platform | same, Linux x64 |
+| `hyperdb-mcp-linux-arm64-gnu` | Platform | same, Linux arm64 |
 | `hyperdb-mcp-win32-x64-msvc` | Platform | same, Windows x64 |
 | `hyperdb-api-node` | Main (napi-rs) | JS bindings + `getHyperdPath()` helper |
 | `hyperdb-api-node-*` | Platform | `.node` addon + `hyperd` + `LICENSE-HYPERD` |

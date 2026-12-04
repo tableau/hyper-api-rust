@@ -49,9 +49,10 @@ npm will automatically install the correct prebuilt binary for your platform via
 |---|---|---|
 | macOS | ARM64 (Apple Silicon) | `hyperdb-api-node-darwin-arm64` |
 | Linux | x64 (glibc) | `hyperdb-api-node-linux-x64-gnu` |
+| Linux | arm64 (glibc) | `hyperdb-api-node-linux-arm64-gnu` |
 | Windows | x64 (MSVC) | `hyperdb-api-node-win32-x64-msvc` |
 
-> **Only the three platforms above are published.** macOS x64 (Intel), Linux x64 (musl/Alpine) and Linux ARM64 have no prebuilt package, so `require('hyperdb-api-node')` fails there unless you [build from source](#build-from-source). `make download-hyperd` provides `hyperd` only for macOS (ARM64 and x64), Linux x64 (glibc) and Windows x64.
+> **Only the platforms above are published.** macOS x64 (Intel) and Linux musl/Alpine (x64 and arm64) have no prebuilt package, so `require('hyperdb-api-node')` fails there unless you [build from source](#build-from-source). `make download-hyperd` provides `hyperd` only for macOS (ARM64 and x64), Linux x64 and arm64 (glibc) and Windows x64.
 
 ### Build from source
 

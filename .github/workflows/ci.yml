@@ -533,11 +533,13 @@ jobs:
             hyperdb-mcp/npm/darwin-arm64/package.json
             hyperdb-mcp/npm/darwin-x64/package.json
             hyperdb-mcp/npm/linux-x64-gnu/package.json
+            hyperdb-mcp/npm/linux-arm64-gnu/package.json
             hyperdb-mcp/npm/win32-x64-msvc/package.json
             hyperdb-api-node/package.json
             hyperdb-api-node/npm/darwin-arm64/package.json
             hyperdb-api-node/npm/darwin-x64/package.json
             hyperdb-api-node/npm/linux-x64-gnu/package.json
+            hyperdb-api-node/npm/linux-arm64-gnu/package.json
             hyperdb-api-node/npm/win32-x64-msvc/package.json
           )
           OFFENDERS=()

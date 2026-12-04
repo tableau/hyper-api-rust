@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+* **A `hyperdb-api-node-linux-arm64-gnu` npm platform package** (Linux arm64,
+  glibc) with the native addon and the pinned `hyperd`. `index.js` now selects
+  it on ARM Linux instead of throwing; musl remains unsupported.
 * **The npm platform packages now ship `THIRD-PARTY-LICENSES.txt`,** listing
   the licenses of the Rust crates linked into the native addon. It is
   generated at publish time with `cargo-about` (`about.toml`, `about.hbs`), and

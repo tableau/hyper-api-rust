@@ -124,6 +124,7 @@ Uses napi-rs platform packages for cross-platform prebuilt binaries:
 |----------|---------|
 | macOS ARM64 | `hyperdb-api-node-darwin-arm64` |
 | Linux x64 (glibc) | `hyperdb-api-node-linux-x64-gnu` |
+| Linux arm64 (glibc) | `hyperdb-api-node-linux-arm64-gnu` |
 | Windows x64 | `hyperdb-api-node-win32-x64-msvc` |
 
 Only these three platforms are published; macOS x64 (Intel), Linux x64 (musl) and Linux ARM64 have no prebuilt package.
