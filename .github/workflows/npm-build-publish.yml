@@ -239,8 +239,10 @@ jobs:
           # The wheel's tableauhyperapi-<version>.dist-info/ carries LICENSE,
           # NOTICES.txt and HYPER_API_OSS_disclosure.txt, so this glob matches.
           # The heredoc below is the fallback if that ever changes, so a miss
-          # is non-fatal.
-          LICENSE_FILE=$(find hyperd-raw -iname "LICENSE*" -o -iname "NOTICE*" | head -1)
+          # is non-fatal. -type f matters: from 0.0.27579 the wheel also ships
+          # a dist-info/licenses/ *directory*, which an unrestricted find hits
+          # first and `cp` then refuses to copy.
+          LICENSE_FILE=$(find hyperd-raw -type f \( -iname "LICENSE*" -o -iname "NOTICE*" \) | head -1)
           if [[ -n "$LICENSE_FILE" ]]; then
             cp "$LICENSE_FILE" LICENSE-HYPERD
           else
