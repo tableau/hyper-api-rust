@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-rc.8](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.7...v1.0.0-rc.8) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** match only files when extracting the hyperd LICENSE for npm ([#393](https://github.com/tableau/hyper-api-rust/issues/393)) ([ac42466](https://github.com/tableau/hyper-api-rust/commit/ac424663543a48e29e71dc3ba5e59c0c9e95a9ca))
+
 ## [1.0.0-rc.7](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.6...v1.0.0-rc.7) (2026-12-05)
 
 
