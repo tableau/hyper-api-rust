@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0-rc.7](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.6...v1.0.0-rc.7) (2026-12-05)
+
+
+### Features
+
+* add linux-arm64 platform (hyperd pin, advisory ARM CI legs, npm packages) ([#384](https://github.com/tableau/hyper-api-rust/issues/384)) ([a3d1c7e](https://github.com/tableau/hyper-api-rust/commit/a3d1c7e44d65ed6844c8df077c0aaffd539e4f4a))
+
+
+### Bug Fixes
+
+* **deps:** bump jsonwebtoken to 12 to clear RUSTSEC-2026-0620 ([#391](https://github.com/tableau/hyper-api-rust/issues/391)) ([6b46e0b](https://github.com/tableau/hyper-api-rust/commit/6b46e0b48922850ce4542b5d1624c95d87c0571a))
+* **deps:** bump jsonwebtoken to 12 to clear RUSTSEC-2026-0620 and drop a waiver ([6b46e0b](https://github.com/tableau/hyper-api-rust/commit/6b46e0b48922850ce4542b5d1624c95d87c0571a))
+
 ## [1.0.0-rc.6](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.5...v1.0.0-rc.6) (2026-11-23)
 
 
