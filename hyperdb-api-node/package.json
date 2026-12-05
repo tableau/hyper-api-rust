@@ -8,6 +8,7 @@
     "targets": [
       "aarch64-apple-darwin",
       "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
       "x86_64-pc-windows-msvc"
     ]
   },
@@ -22,7 +23,7 @@
     "example:ts": "npx tsx examples/typed-analytics.mts"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.12",
+    "@napi-rs/cli": "^3.11.1",
     "apache-arrow": "^21.2.0",
     "tsx": "^4.23.15"
   },

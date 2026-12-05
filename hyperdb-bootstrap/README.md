@@ -122,9 +122,16 @@ must be on `PATH`; minimal container images often need it installed.
 | macOS   | arm64   | `macos-arm64`     | `macosx_13_0_arm64`      |
 | macOS   | x86_64  | `macos-x86_64`    | `macosx_10_11_x86_64`    |
 | Linux   | x86_64  | `linux-x86_64`    | `manylinux2014_x86_64`   |
+| Linux   | arm64   | `linux-arm64`     | `manylinux2014_aarch64`  |
 | Windows | x86_64  | `windows-x86_64`  | `win_amd64`              |
 
 Any other `(OS, ARCH)` errors out with a clear message.
+
+`linux-arm64` is pinned with a digest like the other platforms (aarch64 wheels
+first appeared at `0.0.27426`; the pin carries them from `0.0.27579`). A
+platform that pins a digest but is missing from PyPI is a hard `verify`
+failure; a platform with no pinned digest and no published wheel is reported as
+"not yet published" instead.
 
 The wheel tags are pin *data*, not constants in the Rust source: they aren't
 guaranteed stable across releases (arm64 wheels only exist from `0.0.19484`,

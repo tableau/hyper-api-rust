@@ -1,0 +1,31 @@
+{
+  "name": "hyperdb-mcp-linux-arm64-gnu",
+  "description": "HyperDB MCP server binary for Linux arm64 (glibc)",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "hyperdb-mcp",
+    "hyperd",
+    "LICENSE-HYPERD",
+    "THIRD-PARTY-LICENSES.txt",
+    "LICENSE-MIT.txt",
+    "LICENSE-APACHE.txt",
+    "NOTICE"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">= 21"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tableau/hyper-api-rust.git",
+    "directory": "hyperdb-mcp"
+  }
+}

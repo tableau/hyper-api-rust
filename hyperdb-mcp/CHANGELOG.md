@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A `hyperdb-mcp-linux-arm64-gnu` npm platform package** (Linux arm64, glibc),
+  so `npx hyperdb-mcp` resolves on ARM Linux hosts. It bundles the pinned
+  `hyperd` for `linux-arm64`.
 - **The npm platform packages now ship `THIRD-PARTY-LICENSES.txt`,** listing
   the licenses of the Rust crates linked into the `hyperdb-mcp` binary. It is
   generated at publish time with `cargo-about` (`about.toml`, `about.hbs`), and
