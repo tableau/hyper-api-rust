@@ -16,7 +16,4 @@ ignore = [
     # `chrono` unmaintained (RUSTSEC-2026-0543, informational). Public API
     # dependency; no patched version. Mirror of deny.toml.
     "RUSTSEC-2026-0543",
-    # `crypto-bigint` 0.5.5 timing variability (RUSTSEC-2026-0387). Pinned by
-    # `jsonwebtoken`->`p256`; outbound JWT signing only. Mirror of deny.toml.
-    "RUSTSEC-2026-0387",
 ]
