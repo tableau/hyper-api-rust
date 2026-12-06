@@ -469,11 +469,10 @@ fn try_restart_hyperd(
     //
     // Load-bearing ordering: this drop MUST precede the respawn below. A
     // SIGKILLed hyperd leaves a zombie until its `Child` handle is reaped, and a
-    // zombie still looks alive to hyperd's stale-socket check (pid-liveness on
-    // `<dir>/hyper.pid`) *and* to `build_params`' pre-flight connect. Dropping
-    // the handle here reaps the child so the replacement can reclaim the socket;
-    // reordering the respawn before this line wedges the new hyperd for the full
-    // 60-second callback timeout.
+    // zombie still looks alive to hyperd's pid-liveness check (on
+    // `<dir>/hyper.pid`). Dropping the handle here reaps the child so the
+    // replacement can start cleanly; reordering the respawn before this line
+    // wedges the new hyperd for the full 60-second callback timeout.
     guard.hyper = None;
 
     // Spawn the replacement. The auth config is reused as it is (restored only
@@ -618,7 +617,7 @@ mod tests {
     /// seam), not by touching the production startup path: `start_engine` runs
     /// exactly as the daemon runs it.
     #[test]
-    fn startup_fails_and_stops_hyperd_when_the_engine_accepts_a_passwordless_client() {
+    fn startup_fails_when_the_engine_accepts_a_passwordless_engine_user() {
         let tmp = TempDir::new().unwrap();
         let state_dir = tmp.path().join("state");
         let trusted = serde_json::json!({"authorized_users": [{
@@ -635,6 +634,32 @@ mod tests {
             error.to_string().contains("without a password"),
             "got {error}"
         );
+    }
+
+    /// An engine that admits some *other* user without a password (as
+    /// `hyperd`'s default `--init-user ... --no-password` would, if it were
+    /// honoured) fails the self-check, even though the engine user is protected.
+    #[test]
+    fn self_check_fails_when_the_engine_trusts_an_unlisted_user() {
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path().join("state");
+        let auth =
+            EngineAuth::prepare_with_trusted_extra_user(&state_dir, "probe_seam").expect("prepare");
+        let hyper = HyperProcess::new(None, Some(&build_params(&state_dir, &auth).unwrap()))
+            .expect("engine starts");
+        let endpoint = hyper.connection_endpoint_string().expect("endpoint");
+
+        let error = auth
+            .self_check_as(&endpoint, "probe_seam")
+            .expect_err("an engine that trusts another user must fail the check");
+        assert!(
+            error.to_string().contains("without a password"),
+            "got {error}"
+        );
+        // The real probe uses a random name the engine does not know, so only
+        // the seam above can reach the trusted user; the genuine engine passes.
+        auth.self_check_as(&endpoint, "probe_not_trusted")
+            .expect("an unlisted user must be rejected");
     }
 
     /// The engine is loopback TCP with no gRPC listener, and it demands the
@@ -692,9 +717,11 @@ mod tests {
     }
 
     /// Pin-bump guard. The auth settings (`authorized_users`) are not in
-    /// `hyperd --help`; this proves the pinned engine still (a) honours them
-    /// under `--strict-settings-mode` and (b) fails startup on an unknown
-    /// setting. If it fails after a `hyperd` bump, `authorized_users` changed:
+    /// `hyperd --help`; this proves the pinned engine still (a) starts with the
+    /// real config under `--strict-settings-mode` and (b) fails startup on a
+    /// misspelt setting. It does not prove `authorized_users` is enforced; the
+    /// self-check tests do. The negative case waits out hyperd's startup
+    /// timeout (about 60 s). If it fails after a `hyperd` bump, `authorized_users` changed:
     /// see the "Fallback" section of `engine_auth` (`HYPER_INITIAL_USER_PASSWORD`).
     #[test]
     fn hyperd_auth_config_strict_mode_guard() {

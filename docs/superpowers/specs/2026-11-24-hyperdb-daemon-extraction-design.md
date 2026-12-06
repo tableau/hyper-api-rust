@@ -357,7 +357,7 @@ protocol stay as they are. Only Phase S (D6, D7) can break a mixed install:
 | Client | Daemon | Result |
 | --- | --- | --- |
 | newer | older | The client takes the daemon over, or keeps using it: a record with no password or token behaves as today. |
-| older | newer | The client cannot authenticate to the shared engine and gets `ERR unauthorized` on `STOP`. It cannot take over a newer daemon, so it fails for as long as that daemon runs. |
+| older | newer | The client rejects the TCP engine endpoint as not IPC-shaped and falls back to local mode (a private `hyperd`); its bare `STOP` is rejected with `ERR unauthorized`, so it cannot take over a newer daemon. |
 
 The second row is the case to handle. It arises when an old client stays
 running next to a newer one (for example, a version pinned in a second editor).

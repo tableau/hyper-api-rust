@@ -38,7 +38,7 @@
 //!
 //! `authorized_users` is not listed in `hyperd --help`; it appears in publicly
 //! visible Hyper configurations. The `hyperd_auth_config_strict_mode_guard`
-//! test (`tests/daemon_tests.rs`) fails when a `hyperd` bump stops honouring
+//! test (`run.rs`) fails when a `hyperd` bump stops honouring
 //! it, which is the signal to switch to the fallback below.
 //!
 //! # Fallback: the `HYPER_INITIAL_USER_PASSWORD` environment variable
@@ -236,6 +236,31 @@ impl EngineAuth {
         Self::install(state_dir, EnginePassword::generate()?, config_contents)
     }
 
+    /// [`Self::prepare`] plus one extra user the engine admits without a
+    /// password: lets a test prove the self-check catches an engine that trusts
+    /// a user other than the engine user.
+    #[cfg(test)]
+    pub(crate) fn prepare_with_trusted_extra_user(
+        state_dir: &Path,
+        extra_user: &str,
+    ) -> io::Result<Self> {
+        let password = EnginePassword::generate()?;
+        let mut salt = [0_u8; SALT_BYTES];
+        fill_random(&mut salt)?;
+        let mut config: serde_json::Value =
+            serde_json::from_str(&auth_config_json(&scram_verifier(password.as_str(), &salt)))
+                .expect("auth_config_json is valid JSON");
+        config["authorized_users"]
+            .as_array_mut()
+            .expect("authorized_users is an array")
+            .push(serde_json::json!({
+                "name": extra_user,
+                "superuser": false,
+                "authentication": {"method": "trusted"},
+            }));
+        Self::install(state_dir, password, config.to_string())
+    }
+
     fn install(
         state_dir: &Path,
         password: EnginePassword,
@@ -267,15 +292,13 @@ impl EngineAuth {
         &self.config_path
     }
 
-    /// Before a supervisor restart of `hyperd`: keep the settings file as it is,
-    /// and restore it (same verifier, same password) only if it went missing.
+    /// Before a supervisor restart of `hyperd`: rewrite the settings file from
+    /// the in-memory copy (same verifier, same password, owner-only, atomic), so
+    /// a missing, truncated or altered file cannot wedge the restart.
     ///
     /// # Errors
-    /// Returns an error if the file is missing and cannot be rewritten.
+    /// Returns an error if the file cannot be written.
     pub fn ensure_config_file(&self) -> io::Result<()> {
-        if self.config_path.exists() {
-            return Ok(());
-        }
         self.write_config()
     }
 
@@ -289,9 +312,12 @@ impl EngineAuth {
     }
 
     /// The startup self-check, run against the engine at `endpoint` before the
-    /// daemon publishes `daemon.json`: a connection with **no** password must
-    /// fail with an authentication error, and one with the password and strict
-    /// SCRAM must succeed and answer `SELECT 1`.
+    /// daemon publishes `daemon.json`: a password-less connection as the engine
+    /// user, and one as a random user that is not listed, must each fail with an
+    /// authentication error (the engine still gets `hyperd`'s default
+    /// `--init-user` with no password, which this proves is not honoured), and a
+    /// connection with the password and strict SCRAM must succeed and answer
+    /// `SELECT 1`.
     ///
     /// # Errors
     /// [`EngineAuthError::AcceptsPasswordless`] if the engine admits a
@@ -299,15 +325,39 @@ impl EngineAuth {
     /// probe fails for a non-authentication reason, and
     /// [`EngineAuthError::OwnCredentialsRejected`] if the real connection fails.
     pub fn self_check(&self, endpoint: &str) -> Result<(), EngineAuthError> {
+        let mut suffix = [0_u8; 8];
+        fill_random(&mut suffix)
+            .map_err(|e| EngineAuthError::ProbeInconclusive(format!("probe user name: {e}")))?;
+        let mut probe_user = String::from("probe_");
+        for byte in suffix {
+            use std::fmt::Write as _;
+            write!(probe_user, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        self.self_check_as(endpoint, &probe_user)
+    }
+
+    /// [`Self::self_check`] with the unlisted probe user's name supplied, so a
+    /// test can aim it at a user it has made the engine trust.
+    pub(super) fn self_check_as(
+        &self,
+        endpoint: &str,
+        probe_user: &str,
+    ) -> Result<(), EngineAuthError> {
         use hyperdb_api::{ConnectionBuilder, Error};
 
-        match ConnectionBuilder::new(endpoint)
-            .user(self.credentials.user.as_str())
-            .build()
-        {
-            Ok(_) => return Err(EngineAuthError::AcceptsPasswordless),
-            Err(Error::Authentication(_)) => {}
-            Err(other) => return Err(EngineAuthError::ProbeInconclusive(other.to_string())),
+        for user in [self.credentials.user.as_str(), probe_user] {
+            match ConnectionBuilder::new(endpoint).user(user).build() {
+                Ok(_) => return Err(EngineAuthError::AcceptsPasswordless),
+                Err(Error::Authentication(_)) => {}
+                // For a user the settings file does not list, `hyperd` refuses
+                // with a server error (SQLSTATE 42501) instead of asking for
+                // a password; that is a rejection too.
+                Err(Error::Server {
+                    sqlstate: Some(state),
+                    ..
+                }) if state == "42501" => {}
+                Err(other) => return Err(EngineAuthError::ProbeInconclusive(other.to_string())),
+            }
         }
 
         let connection = ConnectionBuilder::new(endpoint)
@@ -368,6 +418,38 @@ mod tests {
             password: a.clone(),
         };
         assert!(!format!("{credentials:?}").contains(a.as_str()));
+    }
+
+    #[test]
+    fn restoring_the_config_rewrites_a_truncated_file_owner_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let auth = EngineAuth::prepare(tmp.path()).unwrap();
+        let original = std::fs::read_to_string(auth.config_path()).unwrap();
+        assert_ne!(original, "");
+
+        std::fs::write(auth.config_path(), "").unwrap();
+        auth.ensure_config_file().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(auth.config_path()).unwrap(),
+            original
+        );
+
+        std::fs::write(auth.config_path(), "{\"authorized_users\": []}").unwrap();
+        auth.ensure_config_file().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(auth.config_path()).unwrap(),
+            original
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(auth.config_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

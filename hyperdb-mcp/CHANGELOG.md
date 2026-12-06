@@ -43,14 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   without a password is treated as unusable. There is no gRPC or IPC listener.
   **Mixed versions:** upgrade every hyperdb-mcp client together. A newer client
   talking to an older daemon (IPC engine, no password) works as before. An
-  older client talking to this daemon refuses the TCP endpoint (it accepts only
-  an IPC-shaped one), logs `daemon hyperd endpoint is not a daemon-owned IPC channel; not trusting it`
-  and runs with its own private `hyperd` in local mode; a raw non-SCRAM
-  connection that did reach the engine would see `authentication failed:
-  server requested SASL authentication but no password provided`. The daemon
-  never sees that client, but its bare `STOP` / `REPORT_HYPERD_ERROR` is
-  refused and counted in `STATUS` (`rejected_clients`, whose `hint` names the
-  upgrade) and logged.
+  older client talking to this daemon rejects the TCP endpoint as not
+  IPC-shaped (`is_valid_hyperd_endpoint`), logs `daemon hyperd endpoint is not a daemon-owned IPC channel; not trusting it`
+  and silently falls back to local mode (a private `hyperd`); it never reaches
+  the shared engine. `rejected_clients` mainly counts a bare `STOP` /
+  `REPORT_HYPERD_ERROR` from an old CLI, or from a caller holding a stale
+  token; its `hint` names both causes.
+  **Known limitation (Windows):** the engine password's protection relies on
+  the ACL a `%USERPROFILE%` subdirectory inherits for the default state
+  directory. There is no explicit DACL, so a `HYPERDB_STATE_DIR` on a location
+  other local users can read exposes the password.
 - **The daemon now requires a per-daemon control token on `STOP` and
   `REPORT_HYPERD_ERROR`.** Each daemon start draws 32 random bytes from the OS
   RNG and publishes them hex-encoded as `control_token` in the owner-only

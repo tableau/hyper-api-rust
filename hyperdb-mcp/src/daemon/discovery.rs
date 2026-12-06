@@ -120,7 +120,8 @@ fn is_legacy_protocol(version: &u32) -> bool {
 
 /// Control commands the daemon refused for lack of a valid [`ControlToken`],
 /// as `STATUS` reports them. A client is rejected when it is older than the
-/// daemon (it sends the bare command) or read a stale `daemon.json`.
+/// daemon (it sends the bare command), read a stale `daemon.json`, or has no
+/// token at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RejectedClients {
     /// How many commands were refused since the daemon started.
@@ -135,9 +136,11 @@ impl RejectedClients {
     pub(crate) fn new(count: u64) -> Option<Self> {
         (count > 0).then(|| Self {
             count,
-            hint: "a hyperdb-mcp client without this daemon's control token was refused; it is \
-                   older than this daemon, so upgrade every hyperdb-mcp client together"
-                .to_string(),
+            hint:
+                "a client sent STOP or REPORT_HYPERD_ERROR without this daemon's current control \
+                   token: either it is an older hyperdb-mcp (upgrade every client together) or it \
+                   read a stale or missing token from daemon.json (restart that client)"
+                    .to_string(),
         })
     }
 }

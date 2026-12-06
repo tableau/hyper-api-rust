@@ -295,7 +295,9 @@ hyperdb-mcp daemon          # Run as a daemon explicitly (rarely needed)
 State files live at `~/.hyperdb/` by default (override with `HYPERDB_STATE_DIR`).
 They record the `hyperd` endpoint, so the daemon restricts them to your own
 account: `0700` on the directories and `0600` on `daemon.json` on Unix, and on
-Windows the ACL a `%USERPROFILE%` subdirectory inherits. If you override the
+Windows the ACL a `%USERPROFILE%` subdirectory inherits (there is no explicit
+DACL, so on Windows a `HYPERDB_STATE_DIR` that other local users can read
+exposes the engine password). If you override the
 location, keep it somewhere that can carry those permissions — under your user
 profile on Windows, and on a filesystem that supports Unix modes on Unix (a
 network share or a FAT/exFAT volume takes its modes from mount options
@@ -330,6 +332,19 @@ and not writable by group or others; otherwise the client uses local mode (a
 private `hyperd`) instead of trusting it. To run a second, isolated daemon (for
 example in tests), point `HYPERDB_STATE_DIR` at a different directory; keep the
 path short, because Unix socket paths are limited to about 100 bytes.
+
+**Engine trust model.** The shared `hyperd` engine listens on `127.0.0.1` only,
+over the PostgreSQL protocol (no gRPC, no IPC), and admits a single user with a
+password generated each time the daemon starts. `hyperd` receives only a
+SCRAM-SHA-256 verifier, in an owner-only config file written before it starts,
+and the daemon publishes the endpoint only after confirming that password-less
+connections, as the engine user and as an unlisted user, are refused. The password lives in `daemon.json` (`0600`) and nowhere
+else: not in `STATUS`, `doctor`, logs, or `hyperd`'s arguments. Clients connect
+with strict SCRAM and verify the server's signature, so another local process
+cannot stand in for the engine. Whoever can read your `daemon.json` can use the
+engine, which is why the state directory is private to your account. `STOP`
+requires a per-daemon token from the same file. Clients from before this model
+are not supported against a current daemon; upgrade them together.
 
 **Staying resident.** By default the daemon never idle-shuts-down — keeping `hyperd` warm means the next tool call connects immediately instead of triggering a "restarting, please retry" round-trip. To opt into auto-shutdown (e.g. on CI), pass `--idle-timeout <SECS>` or set `HYPERDB_DAEMON_IDLE_TIMEOUT`.
 
