@@ -471,10 +471,23 @@ jobs:
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           for dir in hyperdb-mcp/npm/darwin-arm64 hyperdb-mcp/npm/linux-x64-gnu hyperdb-mcp/npm/linux-arm64-gnu hyperdb-mcp/npm/win32-x64-msvc; do
             echo "::group::Publishing $(basename $dir)"
             cd "$dir"
-            npm publish --access public --tag "$NPM_TAG"
+            publish_once --access public --tag "$NPM_TAG"
             cd -
             echo "::endgroup::"
           done
@@ -484,8 +497,22 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           cd hyperdb-mcp/npm
-          npm publish --access public --tag "$NPM_TAG"
+          publish_once --access public --tag "$NPM_TAG"
 
       - name: Publish hyperdb-api-node platform packages
         env:
@@ -493,10 +520,23 @@ jobs:
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           for dir in hyperdb-api-node/npm/darwin-arm64 hyperdb-api-node/npm/linux-x64-gnu hyperdb-api-node/npm/linux-arm64-gnu hyperdb-api-node/npm/win32-x64-msvc; do
             echo "::group::Publishing $(basename $dir)"
             cd "$dir"
-            npm publish --access public --tag "$NPM_TAG"
+            publish_once --access public --tag "$NPM_TAG"
             cd -
             echo "::endgroup::"
           done
@@ -509,5 +549,19 @@ jobs:
         # which would try to re-orchestrate the platform packages our CI
         # has already built and published independently.
         run: |
+          set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           cd hyperdb-api-node
-          npm publish --access public --tag "$NPM_TAG" --ignore-scripts
+          publish_once --access public --tag "$NPM_TAG" --ignore-scripts
