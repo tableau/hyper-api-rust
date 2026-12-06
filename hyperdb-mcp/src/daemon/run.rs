@@ -23,17 +23,18 @@ use std::time::{Duration, Instant};
 use tokio::signal;
 use tracing::{error, info, warn};
 
-use hyperdb_api::{HyperProcess, Parameters, TransportMode};
+use hyperdb_api::{HyperProcess, ListenMode, Parameters, TransportMode};
 
 use super::ENV_IDLE_TIMEOUT;
 use super::control::HealthEndpoint;
 use super::discovery::{self, DaemonInfo};
+use super::engine_auth::EngineAuth;
 use super::health::{DaemonState, HealthListener};
 use super::lock::DaemonLock;
 
-/// How long startup keeps retrying for the daemon lock and for `hyperd`'s
-/// socket to come free. A predecessor that was just told to stop needs a moment
-/// to let go of both, and a fresh daemon should wait it out rather than fail.
+/// How long startup keeps retrying for the daemon lock. A predecessor that was
+/// just told to stop needs a moment to let go of it, and a fresh daemon should
+/// wait it out rather than fail.
 pub const STARTUP_WAIT: Duration = Duration::from_secs(10);
 
 /// Pause between startup retries.
@@ -138,20 +139,29 @@ async fn acquire_lock(state_dir: &Path, deadline: Instant) -> Result<DaemonLock,
     }
 }
 
-/// [`build_params`], retrying while another `hyperd` still holds the socket.
-/// The previous daemon's `hyperd` can outlive its lock by a moment on some
-/// platforms; the pre-flight failing with `AddrInUse` is the signal to wait.
-async fn build_params_waiting(state_dir: &Path, deadline: Instant) -> std::io::Result<Parameters> {
-    loop {
-        match build_params(state_dir) {
-            Err(error)
-                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(STARTUP_RETRY_INTERVAL).await;
-            }
-            other => return other,
-        }
+/// Start the shared engine and prove it demands the password.
+///
+/// Builds the parameters ([`build_params`]), starts `hyperd`, and runs the
+/// startup self-check ([`EngineAuth::self_check`]) before returning, so no
+/// caller publishes an endpoint of an engine that would let a client in without
+/// the password. On a failed check `hyperd` is stopped (the returned error
+/// owns nothing that outlives it) and an `error` is logged.
+///
+/// Returns the process and the endpoint to publish, `127.0.0.1:<port>`.
+fn start_engine(
+    state_dir: &Path,
+    auth: &EngineAuth,
+) -> Result<(HyperProcess, String), Box<dyn std::error::Error>> {
+    let hyper = HyperProcess::new(None, Some(&build_params(state_dir, auth)?))?;
+    let endpoint = hyper
+        .connection_endpoint_string()
+        .ok_or("hyperd did not report a connection endpoint")?;
+    if let Err(error) = auth.self_check(&endpoint) {
+        error!(%error, "shared engine failed its startup authentication check; stopping hyperd");
+        drop(hyper);
+        return Err(error.into());
     }
+    Ok((hyper, endpoint))
 }
 
 /// Run the daemon. This function blocks until shutdown is triggered.
@@ -177,20 +187,12 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), Box<dyn std::error::
         .map_err(|e| format!("Failed to bind the health endpoint {endpoint}: {e}"))?;
     info!(endpoint = %endpoint, "daemon health listener bound");
 
-    // Step 3: Spawn hyperd over a local IPC channel (Unix domain socket on
-    // Unix/macOS, named pipe on Windows).
-    let hyper = HyperProcess::new(
-        None,
-        Some(&build_params_waiting(&state_dir, deadline).await?),
-    )?;
-    // Publish the *connection* endpoint, not the raw callback descriptor. For a
-    // Unix domain socket the raw `endpoint()` string reconstructs the path as
-    // `<dir>/domain/hyper` (a `tab.domain://` scheme artifact), whereas hyperd
-    // actually binds `<dir>/hyper`; `connection_endpoint_string()` carries the path a
-    // client can connect to. For TCP and Windows named pipes the two agree.
-    let hyperd_endpoint = hyper
-        .connection_endpoint_string()
-        .ok_or("hyperd did not report a connection endpoint")?;
+    // Step 3: Write the engine's auth config (owner-only, before hyperd runs),
+    // spawn hyperd on loopback TCP behind the generated password, and check
+    // that it refuses a password-less client. Nothing is published until the
+    // check passes.
+    let engine_auth = EngineAuth::prepare(&state_dir)?;
+    let (hyper, hyperd_endpoint) = start_engine(&state_dir, &engine_auth)?;
     info!(endpoint = %hyperd_endpoint, "hyperd started");
 
     // Step 4: Build DaemonInfo and write discovery file
@@ -208,7 +210,12 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), Box<dyn std::error::
         endpoint,
         discovery::ControlToken::generate()?,
     ));
-    discovery::write_enriched_discovery_file_in(&state_dir, &info, state.control_token())?;
+    discovery::write_enriched_discovery_file_in(
+        &state_dir,
+        &info,
+        state.control_token(),
+        Some(engine_auth.credentials()),
+    )?;
     info!(path = %state_dir.join("daemon.json").display(), "discovery file written");
 
     // Step 5: Build the shared state.
@@ -245,7 +252,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), Box<dyn std::error::
     };
     tokio::select! {
         () = idle_fut => {}
-        () = hyperd_monitor(Arc::clone(&state), Arc::clone(&hyper_state), Arc::clone(&info_arc), &state_dir) => {}
+        () = hyperd_monitor(Arc::clone(&state), Arc::clone(&hyper_state), Arc::clone(&info_arc), &state_dir, &engine_auth) => {}
         () = shutdown_signal() => {
             info!("received shutdown signal");
         }
@@ -305,7 +312,22 @@ pub fn try_record_restart_attempt(history: &mut Vec<Instant>, now: Instant) -> R
 /// [`discovery::state_dir`]). Taking it as an argument rather than resolving it
 /// internally keeps this unit-testable without touching the process
 /// environment.
-fn build_params(state_dir: &Path) -> std::io::Result<Parameters> {
+///
+/// The engine's trust model, in one place:
+///
+/// - **Transport: loopback TCP only.** [`TransportMode::Tcp`] and
+///   [`ListenMode::LibPq`] (the PostgreSQL protocol, set explicitly rather than
+///   inherited from `HyperProcess`'s default). There is no IPC listener and no
+///   gRPC listener: `hyperd`'s gRPC service only accepts trusted users, which
+///   would need a password-less user that any local process could use over TCP.
+/// - **Authentication:** `config` names the owner-only settings file from
+///   [`EngineAuth`] whose `authorized_users` entry holds a SCRAM-SHA-256
+///   verifier, and `strict_settings_mode` makes an unrecognised setting fail
+///   startup. Without strict mode `hyperd` would only warn about a misspelt
+///   setting and start with the default, password-less user. The default
+///   `--no-password` stays: `authorized_users` overrides it, and the startup
+///   self-check ([`EngineAuth::self_check`]) covers the case where it does not.
+fn build_params(state_dir: &Path, auth: &EngineAuth) -> std::io::Result<Parameters> {
     // The state directory holds `daemon.json`; `logs/` holds `hyperd`'s own
     // diagnostic logs, which name the endpoint just as `daemon.json` does.
     // `hyperd` is a separate process writing under its own umask, so
@@ -321,50 +343,13 @@ fn build_params(state_dir: &Path) -> std::io::Result<Parameters> {
     params.set("log_file_size_limit", "100M");
     params.set("log_dir", log_dir.to_string_lossy().as_ref());
 
-    // The daemon reaches its engine over a local IPC channel rather than TCP.
-    params.set_transport_mode(TransportMode::Ipc);
+    params.set_transport_mode(TransportMode::Tcp);
+    params.set_listen_mode(ListenMode::LibPq);
 
-    // On Unix the socket lives in a directory created private to the owner
-    // *before* hyperd binds inside it. hyperd binds the socket and never
-    // widens its directory, and creating the directory `0700` up front leaves
-    // no window in which a client-side tightening would race that bind. On
-    // Windows the transport is a named pipe with no directory to place, so
-    // this block compiles out (`domain_socket_directory` is Unix-only).
-    #[cfg(unix)]
-    {
-        // `HyperProcess` tracks whether it created the socket directory
-        // (`owns_socket_directory`) and only removes one it created, so a
-        // caller-supplied `sockets` directory is never deleted on drop.
-        let socket_dir = state_dir.join("sockets");
-        super::state_perms::ensure_owner_only_dir(&socket_dir)?;
-
-        // Fast-fail pre-flight. hyperd binds `<socket_dir>/hyper`; if another
-        // hyperd is *genuinely* bound there the connect succeeds, and without
-        // this guard hyperd would die with "unable to listen on domain socket:
-        // domain socket is in use" while `HyperProcess::new` masked it as a
-        // 60-second "Timeout waiting for Hyper to connect to callback listener".
-        // Reachable whenever a previous daemon's hyperd has not exited yet:
-        // a takeover or a manual start right after a `STOP`, or two daemons
-        // racing for the same state directory (`build_params_waiting` retries
-        // on this within `STARTUP_WAIT`). A refused/missing socket (stale file,
-        // dead owner) is fine: proceed and let hyperd's pid-liveness staleness
-        // check reclaim it. This keeps the crash-restart path safe:
-        // `try_restart_hyperd` reaps the SIGKILLed child (`guard.hyper = None`)
-        // before calling `build_params`, so there the connect is refused and
-        // we proceed to rebind.
-        let socket_path = socket_dir.join("hyper");
-        if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!(
-                    "another hyperd is already bound at {}",
-                    socket_path.display()
-                ),
-            ));
-        }
-
-        params.set_domain_socket_directory(socket_dir);
-    }
+    params.set("config", auth.config_path().to_string_lossy().as_ref());
+    // A valueless flag: `HyperProcess` emits `--strict-settings-mode` for an
+    // empty value.
+    params.set("strict_settings_mode", "");
 
     Ok(params)
 }
@@ -395,6 +380,7 @@ async fn hyperd_monitor(
     hyper_state: Arc<Mutex<HyperState>>,
     info_arc: Arc<Mutex<DaemonInfo>>,
     state_dir: &Path,
+    engine_auth: &EngineAuth,
 ) {
     loop {
         tokio::time::sleep(HYPERD_POLL_INTERVAL).await;
@@ -424,7 +410,13 @@ async fn hyperd_monitor(
             continue;
         }
 
-        match try_restart_hyperd(&hyper_state, &info_arc, state_dir, state.control_token()) {
+        match try_restart_hyperd(
+            &hyper_state,
+            &info_arc,
+            state_dir,
+            state.control_token(),
+            engine_auth,
+        ) {
             Ok(new_endpoint) => {
                 info!(endpoint = %new_endpoint, "hyperd restarted");
                 // Drain any reports that landed *during* the restart — those
@@ -461,6 +453,7 @@ fn try_restart_hyperd(
     info_arc: &Mutex<DaemonInfo>,
     state_dir: &Path,
     control_token: &discovery::ControlToken,
+    engine_auth: &EngineAuth,
 ) -> Result<String, RestartError> {
     let mut guard = hyper_state.lock().expect("HyperState mutex poisoned");
 
@@ -483,16 +476,14 @@ fn try_restart_hyperd(
     // 60-second callback timeout.
     guard.hyper = None;
 
-    // Spawn the replacement.
-    let params = build_params(state_dir).map_err(|e| RestartError::SpawnFailed(e.to_string()))?;
-    let new_hyper = HyperProcess::new(None, Some(&params))
+    // Spawn the replacement. The auth config is reused as it is (restored only
+    // if it vanished), so the password stays the one clients already hold, and
+    // the replacement must pass the same startup self-check.
+    engine_auth
+        .ensure_config_file()
+        .map_err(|e| RestartError::SpawnFailed(format!("engine auth config: {e}")))?;
+    let (new_hyper, new_endpoint) = start_engine(state_dir, engine_auth)
         .map_err(|e| RestartError::SpawnFailed(e.to_string()))?;
-    // See `run_daemon`: publish the connectable `connection_endpoint_string()`, not
-    // the raw callback descriptor, so a Unix socket path is the one hyperd
-    // actually bound.
-    let new_endpoint = new_hyper.connection_endpoint_string().ok_or_else(|| {
-        RestartError::SpawnFailed("hyperd did not report a connection endpoint".into())
-    })?;
 
     // Publish the new endpoint, discovery file first and STATUS second.
     //
@@ -521,8 +512,13 @@ fn try_restart_hyperd(
         let mut info_guard = info_arc.lock().expect("DaemonInfo mutex poisoned");
         let mut snapshot = info_guard.clone();
         snapshot.hyperd_endpoint.clone_from(&new_endpoint);
-        discovery::write_enriched_discovery_file_in(state_dir, &snapshot, control_token)
-            .map_err(|e| RestartError::SpawnFailed(format!("discovery write: {e}")))?;
+        discovery::write_enriched_discovery_file_in(
+            state_dir,
+            &snapshot,
+            control_token,
+            Some(engine_auth.credentials()),
+        )
+        .map_err(|e| RestartError::SpawnFailed(format!("discovery write: {e}")))?;
         info_guard.hyperd_endpoint.clone_from(&new_endpoint);
     }
 
@@ -549,45 +545,184 @@ async fn shutdown_signal() {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use tempfile::TempDir;
 
     use super::*;
 
-    /// The daemon's Unix domain socket lives in a directory it creates private
-    /// to the owner *before* hyperd binds inside it. This reads the mode
-    /// straight back off the directory `build_params` created and handed to
-    /// `HyperProcess` through the `domain_socket_directory` override, so a
-    /// regression that dropped the `ensure_owner_only_dir` call — leaving the
-    /// directory at its umask-derived mode — would surface here.
+    /// A later edit must not quietly add an IPC or gRPC listener, or drop the
+    /// authentication switches: the engine is loopback TCP over the
+    /// PostgreSQL protocol only, started from the owner-only auth config in
+    /// strict settings mode.
     #[test]
-    fn build_params_creates_owner_only_socket_directory() {
+    fn build_params_is_tcp_libpq_only_with_the_auth_config_in_strict_mode() {
         let tmp = TempDir::new().unwrap();
         let state_dir = tmp.path().join("state");
+        let auth = EngineAuth::prepare(&state_dir).expect("prepare engine auth");
 
-        let params = build_params(&state_dir).expect("build_params should create the state layout");
+        let params = build_params(&state_dir, &auth).expect("build_params");
 
-        let socket_dir = params
-            .domain_socket_directory()
-            .expect("IPC params must carry a Unix domain socket directory");
+        assert_eq!(params.transport_mode(), Some(TransportMode::Tcp));
+        assert_eq!(params.listen_mode(), Some(ListenMode::LibPq));
+        #[cfg(unix)]
         assert_eq!(
-            socket_dir,
-            state_dir.join("sockets"),
-            "the socket directory must be a dedicated subdirectory under the state directory"
+            params.domain_socket_directory(),
+            None,
+            "a Unix socket directory would mean an IPC listener"
+        );
+        assert_eq!(
+            params.get("config"),
+            Some(auth.config_path().to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            auth.config_path(),
+            state_dir.join("engine/hyperd-auth.json")
+        );
+        assert_eq!(
+            params.get("strict_settings_mode"),
+            Some(""),
+            "strict settings mode is mandatory (a misspelt setting must fail startup)"
+        );
+        // Not a gRPC listener under any other spelling.
+        assert!(params.get("grpc").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_params_keeps_the_state_and_log_directories_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path().join("state");
+        let auth = EngineAuth::prepare(&state_dir).expect("prepare engine auth");
+        build_params(&state_dir, &auth).expect("build_params");
+
+        for dir in [
+            state_dir.clone(),
+            state_dir.join("logs"),
+            state_dir.join("engine"),
+        ] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "{} must be owner-only, got {mode:04o}",
+                dir.display()
+            );
+        }
+    }
+
+    /// The startup self-check refuses an engine that lets a client in without a
+    /// password. The engine is made to do so through the settings file (the
+    /// seam), not by touching the production startup path: `start_engine` runs
+    /// exactly as the daemon runs it.
+    #[test]
+    fn startup_fails_and_stops_hyperd_when_the_engine_accepts_a_passwordless_client() {
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path().join("state");
+        let trusted = serde_json::json!({"authorized_users": [{
+            "name": super::super::engine_auth::ENGINE_USER,
+            "superuser": true,
+            "authentication": {"method": "trusted"},
+        }]})
+        .to_string();
+        let auth = EngineAuth::prepare_with_config(&state_dir, trusted).expect("prepare");
+
+        let error = start_engine(&state_dir, &auth)
+            .expect_err("an engine that accepts a password-less client must fail startup");
+        assert!(
+            error.to_string().contains("without a password"),
+            "got {error}"
+        );
+    }
+
+    /// The engine is loopback TCP with no gRPC listener, and it demands the
+    /// password: no password and a wrong one are both rejected as
+    /// authentication failures, the generated one gets in.
+    #[test]
+    fn engine_is_loopback_tcp_without_grpc_and_demands_the_password() {
+        use hyperdb_api::{ConnectionBuilder, Error};
+
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path().join("state");
+        let auth = EngineAuth::prepare(&state_dir).expect("prepare engine auth");
+        let (hyper, endpoint) = start_engine(&state_dir, &auth).expect("engine starts");
+
+        let port = endpoint
+            .strip_prefix("127.0.0.1:")
+            .unwrap_or_else(|| panic!("endpoint {endpoint} is not 127.0.0.1:<port>"));
+        assert!(
+            port.parse::<u16>().is_ok_and(|p| p != 0),
+            "port in {endpoint}"
+        );
+        assert_eq!(
+            hyper.grpc_endpoint(),
+            None,
+            "the engine must not serve gRPC"
         );
 
-        let mode = std::fs::metadata(socket_dir)
-            .expect("the socket directory must exist on disk")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(
-            mode, 0o700,
-            "the daemon's socket directory must be owner-only before hyperd binds in it, \
-             got {mode:04o}"
+        let user = super::super::engine_auth::ENGINE_USER;
+        match ConnectionBuilder::new(endpoint.as_str()).user(user).build() {
+            Err(Error::Authentication(_)) => {}
+            other => panic!("a password-less connection must be rejected, got {other:?}"),
+        }
+        // The engine reports a wrong password as a server error (SQLSTATE
+        // 42501) rather than as an authentication-phase failure.
+        match ConnectionBuilder::new(endpoint.as_str())
+            .user(user)
+            .password("not-the-password")
+            .build()
+        {
+            Err(Error::Authentication(_)) => {}
+            Err(Error::Server {
+                sqlstate: Some(state),
+                ..
+            }) if state == "42501" => {}
+            other => panic!("a wrong password must be rejected, got {other:?}"),
+        }
+        let connection = ConnectionBuilder::new(endpoint.as_str())
+            .user(user)
+            .password(auth.credentials().password.as_str())
+            .require_scram_sha256(true)
+            .build()
+            .expect("the daemon's own password must connect");
+        let one: i32 = connection.fetch_scalar("SELECT 1").expect("SELECT 1");
+        assert_eq!(one, 1);
+    }
+
+    /// Pin-bump guard. The auth settings (`authorized_users`) are not in
+    /// `hyperd --help`; this proves the pinned engine still (a) honours them
+    /// under `--strict-settings-mode` and (b) fails startup on an unknown
+    /// setting. If it fails after a `hyperd` bump, `authorized_users` changed:
+    /// see the "Fallback" section of `engine_auth` (`HYPER_INITIAL_USER_PASSWORD`).
+    #[test]
+    fn hyperd_auth_config_strict_mode_guard() {
+        // Positive control: the real config starts under strict mode, so the
+        // negative case below fails because of the misspelling, not because
+        // strict mode or the harness is broken.
+        let tmp = TempDir::new().unwrap();
+        let state_dir = tmp.path().join("control");
+        let good = EngineAuth::prepare(&state_dir).expect("prepare engine auth");
+        let params = build_params(&state_dir, &good).expect("build_params");
+        assert_eq!(params.get("strict_settings_mode"), Some(""));
+        let _running = HyperProcess::new(None, Some(&params))
+            .expect("positive control: the valid auth config must start under strict mode");
+
+        // A misspelt setting plus strict mode must fail startup.
+        let state_dir = tmp.path().join("misspelt");
+        let bad_json = serde_json::json!({"authorized_userz": [{
+            "name": super::super::engine_auth::ENGINE_USER,
+            "superuser": true,
+            "authentication": {"method": "trusted"},
+        }]})
+        .to_string();
+        let bad = EngineAuth::prepare_with_config(&state_dir, bad_json).expect("prepare");
+        let params = build_params(&state_dir, &bad).expect("build_params");
+        let started = HyperProcess::new(None, Some(&params));
+        assert!(
+            started.is_err(),
+            "a misspelt setting under strict settings mode must fail hyperd startup"
         );
     }
 }

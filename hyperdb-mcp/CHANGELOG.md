@@ -21,9 +21,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the licenses of the Rust crates linked into the `hyperdb-mcp` binary. It is
   generated at publish time with `cargo-about` (`about.toml`, `about.hbs`), and
   a CI job fails if a dependency uses a license outside the accepted list.
+- **`daemon::engine_auth`** (`EngineAuth`, `EngineCredentials`,
+  `EnginePassword`, `ENGINE_USER`, `scram_verifier`, `EngineAuthError`), the
+  shared engine's generated password and startup self-check, and a
+  `rejected_clients` object (`count`, `hint`) in the daemon's `STATUS`, present
+  once a client has been refused.
 
 ### Changed
 
+- **The shared daemon's `hyperd` now listens on loopback TCP behind a generated
+  password instead of an IPC socket.** Each daemon draws a 32-byte password,
+  installs a SCRAM-SHA-256 verifier for `tableau_internal_user` through an
+  owner-only `engine/hyperd-auth.json` in the state directory (read by `hyperd`
+  with `--strict-settings-mode`, so a misspelt setting fails startup), and
+  refuses to publish itself unless a password-less connection is rejected and
+  its own password works. The password lives only in the owner-only
+  `daemon.json` (`engine_user`, `engine_password`), survives a supervisor
+  restart of `hyperd`, and is never in `STATUS`, `doctor` output, logs or the
+  `hyperd` command line. Clients connect with it using strict SCRAM-SHA-256,
+  including the `watch_directory` and `load_files` pools. A TCP engine record
+  without a password is treated as unusable. There is no gRPC or IPC listener.
+  **Mixed versions:** upgrade every hyperdb-mcp client together. A newer client
+  talking to an older daemon (IPC engine, no password) works as before. An
+  older client talking to this daemon refuses the TCP endpoint (it accepts only
+  an IPC-shaped one), logs `daemon hyperd endpoint is not a daemon-owned IPC channel; not trusting it`
+  and runs with its own private `hyperd` in local mode; a raw non-SCRAM
+  connection that did reach the engine would see `authentication failed:
+  server requested SASL authentication but no password provided`. The daemon
+  never sees that client, but its bare `STOP` / `REPORT_HYPERD_ERROR` is
+  refused and counted in `STATUS` (`rejected_clients`, whose `hint` names the
+  upgrade) and logged.
 - **The daemon now requires a per-daemon control token on `STOP` and
   `REPORT_HYPERD_ERROR`.** Each daemon start draws 32 random bytes from the OS
   RNG and publishes them hex-encoded as `control_token` in the owner-only

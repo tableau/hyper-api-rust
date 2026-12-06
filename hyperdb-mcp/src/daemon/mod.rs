@@ -6,10 +6,13 @@
 //! A daemon is identified by its state directory (`~/.hyperdb`, or
 //! `HYPERDB_STATE_DIR`): the single-instance lock is `daemon.lock` in it, the
 //! health channel is a per-user Unix socket or named pipe (see [`control`]), and
-//! `daemon.json` tells clients where to find both. There is no TCP port.
+//! `daemon.json` tells clients where to find both. The control channel has no TCP
+//! port; the shared `hyperd` engine does, on loopback, behind a generated password
+//! (see [`engine_auth`]).
 
 pub mod control;
 pub mod discovery;
+pub mod engine_auth;
 pub mod health;
 mod legacy;
 pub mod lock;
