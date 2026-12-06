@@ -28,7 +28,7 @@ use super::tls::TlsConfig;
 ///     .with_password("mypass")
 ///     .with_connect_timeout(Duration::from_secs(30));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[must_use = "Config uses a consuming builder pattern - each method takes ownership and returns a new instance. You must use the returned value or your configuration changes will be lost"]
 pub struct Config {
     host: String,
@@ -41,6 +41,24 @@ pub struct Config {
     options: Vec<(String, String)>,
     tls: TlsConfig,
     require_scram_sha256: bool,
+}
+
+// Manual `Debug` so the password never reaches a `{:?}` log line or panic message.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("connect_timeout", &self.connect_timeout)
+            .field("application_name", &self.application_name)
+            .field("options", &self.options)
+            .field("tls", &self.tls)
+            .field("require_scram_sha256", &self.require_scram_sha256)
+            .finish()
+    }
 }
 
 /// libpq connection-string keys that configure TLS. [`Config`]'s `FromStr`

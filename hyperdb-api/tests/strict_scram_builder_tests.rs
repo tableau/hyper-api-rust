@@ -134,3 +134,23 @@ async fn async_pool_carries_strict_flag() {
     assert_strict_auth_error(&err);
     assert_eq!(server.join().expect("server"), Vec::<u8>::new());
 }
+
+#[test]
+fn builders_debug_output_redacts_the_password() {
+    const SECRET: &str = "s3cr3t-debug-canary";
+    let sync = format!(
+        "{:?}",
+        ConnectionBuilder::new("127.0.0.1:1").password(SECRET)
+    );
+    let asynch = format!(
+        "{:?}",
+        AsyncConnectionBuilder::new("127.0.0.1:1").password(SECRET)
+    );
+    for text in [sync, asynch] {
+        assert!(!text.contains(SECRET), "password leaked via Debug: {text}");
+        assert!(
+            text.contains("<redacted>"),
+            "expected a redaction marker: {text}"
+        );
+    }
+}

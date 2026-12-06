@@ -400,3 +400,14 @@ fn strict_connects_to_real_hyperd_with_scram_user() {
         Client::connect(&cfg.clone().with_password("wrong")).expect_err("wrong password must fail");
     assert!(!err.to_string().contains(SECRET), "got {err}");
 }
+
+#[test]
+fn config_debug_output_redacts_the_password() {
+    const SECRET: &str = "s3cr3t-debug-canary";
+    let text = format!("{:?}", Config::new().with_password(SECRET));
+    assert!(!text.contains(SECRET), "password leaked via Debug: {text}");
+    assert!(
+        text.contains("<redacted>"),
+        "expected a redaction marker: {text}"
+    );
+}

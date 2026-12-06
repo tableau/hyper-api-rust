@@ -55,7 +55,7 @@ use hyperdb_api_core::client::tls::{TlsConfig, TlsMode};
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConnectionBuilder {
     endpoint: String,
     database: Option<PathBuf>,
@@ -73,6 +73,25 @@ pub struct ConnectionBuilder {
     tls: TlsConfig,
     /// Require strict SCRAM-SHA-256 authentication.
     require_scram_sha256: bool,
+}
+
+// Manual `Debug` so the password never reaches a `{:?}` log line or panic message.
+impl std::fmt::Debug for ConnectionBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionBuilder")
+            .field("endpoint", &self.endpoint)
+            .field("database", &self.database)
+            .field("create_mode", &self.create_mode)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("login_timeout", &self.login_timeout)
+            .field("query_timeout", &self.query_timeout)
+            .field("application_name", &self.application_name)
+            .field("transfer_mode", &self.transfer_mode)
+            .field("tls", &self.tls)
+            .field("require_scram_sha256", &self.require_scram_sha256)
+            .finish()
+    }
 }
 
 impl Default for ConnectionBuilder {
