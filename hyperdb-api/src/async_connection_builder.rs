@@ -55,6 +55,8 @@ pub struct AsyncConnectionBuilder {
     transfer_mode: Option<crate::grpc::TransferMode>,
     /// TLS settings for TCP connections.
     tls: TlsConfig,
+    /// Require strict SCRAM-SHA-256 authentication.
+    require_scram_sha256: bool,
 }
 
 impl Default for AsyncConnectionBuilder {
@@ -77,6 +79,7 @@ impl AsyncConnectionBuilder {
             application_name: None,
             transfer_mode: None,
             tls: TlsConfig::default(),
+            require_scram_sha256: false,
         }
     }
 
@@ -230,6 +233,29 @@ impl AsyncConnectionBuilder {
         self
     }
 
+    /// Requires SCRAM-SHA-256 authentication, and proof that the server knows
+    /// the password; the default is `false`.
+    ///
+    /// With this on, the connection fails with [`Error::Authentication`]
+    /// instead of weakening authentication:
+    ///
+    /// - before connecting, if no [`password`](Self::password) is set;
+    /// - if the server asks for cleartext or MD5 password authentication
+    ///   (nothing is sent in reply, so the password or a hash of it never
+    ///   reaches a downgraded or rogue server);
+    /// - if the server accepts the connection (`AuthenticationOk`) without
+    ///   having completed a SCRAM exchange whose server signature verified.
+    ///
+    /// The error names the method the server asked for and never includes the
+    /// password. Applies to TCP, Unix-socket and named-pipe connections; a gRPC
+    /// endpoint has no password exchange, so it is rejected with
+    /// [`Error::FeatureNotSupported`] when this is on.
+    #[must_use]
+    pub fn require_scram_sha256(mut self, require: bool) -> Self {
+        self.require_scram_sha256 = require;
+        self
+    }
+
     /// Sets the transfer mode for gRPC connections (ignored for TCP).
     #[must_use]
     pub fn transfer_mode(mut self, mode: crate::grpc::TransferMode) -> Self {
@@ -296,7 +322,9 @@ impl AsyncConnectionBuilder {
         if let Some(timeout) = self.login_timeout {
             config = config.with_connect_timeout(timeout);
         }
-        config = config.with_tls(self.tls);
+        config = config
+            .with_tls(self.tls)
+            .with_require_scram_sha256(self.require_scram_sha256);
 
         let db_path_str = self
             .database
@@ -347,7 +375,9 @@ impl AsyncConnectionBuilder {
         if let Some(ref app_name) = self.application_name {
             config = config.with_application_name(app_name);
         }
-        config = config.with_tls(self.tls);
+        config = config
+            .with_tls(self.tls)
+            .with_require_scram_sha256(self.require_scram_sha256);
 
         let db_path_str = self
             .database
@@ -398,7 +428,9 @@ impl AsyncConnectionBuilder {
         if let Some(ref app_name) = self.application_name {
             config = config.with_application_name(app_name);
         }
-        config = config.with_tls(self.tls);
+        config = config
+            .with_tls(self.tls)
+            .with_require_scram_sha256(self.require_scram_sha256);
 
         let db_path_str = self
             .database
@@ -423,6 +455,11 @@ impl AsyncConnectionBuilder {
 
     /// Build a gRPC connection (async).
     async fn build_grpc(self) -> Result<AsyncConnection> {
+        if self.require_scram_sha256 {
+            return Err(Error::feature_not_supported(
+                "require_scram_sha256 is not supported on gRPC connections",
+            ));
+        }
         if self.query_timeout.is_some() {
             return Err(Error::feature_not_supported(
                 "query_timeout is not supported on gRPC connections",

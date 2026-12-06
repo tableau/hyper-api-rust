@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Strict SCRAM-SHA-256 mode:** `ConnectionBuilder::require_scram_sha256`,
+  `AsyncConnectionBuilder::require_scram_sha256`, and the matching
+  `PoolConfig` / `SyncPoolConfig` field and builder method. When on, the
+  connection fails with `Error::Authentication` if no password is set (before
+  connecting), if the server asks for cleartext or MD5 password
+  authentication (nothing is sent in reply), or if the server accepts the
+  connection without a verified SCRAM server signature. A gRPC endpoint is
+  rejected with `Error::FeatureNotSupported`. Off by default; behaviour with
+  the flag off is unchanged.
+
 - **`AsyncConnection::copy_in_hyperbinary`** streams a pre-encoded
   `HyperBinary` buffer (for example from `InsertChunk`) into a table with
   `COPY ... FROM STDIN`, slicing it under `hyperd`'s COPY packet cap, and

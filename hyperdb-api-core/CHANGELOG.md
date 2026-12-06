@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Strict SCRAM-SHA-256 mode:** `Config::with_require_scram_sha256` and
+  `Config::require_scram_sha256`, plus `Connection::startup_with_options` and
+  `AsyncConnection::startup_with_options` (the raw-connection handshake with a
+  `require_scram_sha256` argument; `startup` is unchanged and delegates with
+  `false`). When on, `Client::connect*` / `AsyncClient::connect*` fail before
+  connecting if no password is set, reject cleartext and MD5 password requests
+  without sending anything, and reject `AuthenticationOk` (and `ReadyForQuery`)
+  unless `scram_verify_server` already verified a SASL final message on that
+  connection. Errors name the method requested and never include the password.
 - `Client::try_exec`, a non-blocking `exec` that returns `None` when the connection is busy (for destructors).
 - `drain_to_ready()` on `QueryStream`, `PreparedQueryStream`, `AsyncQueryStream` and `AsyncPreparedQueryStream`, which consumes the rest of a result through `ReadyForQuery` so single-row callers can leave the connection in sync.
 - **`client::tls`: TLS for TCP connections**, negotiated with PostgreSQL's
