@@ -134,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `HyperProcess` now starts a TCP `hyperd` listening on `127.0.0.1` explicitly (`tab.tcp://127.0.0.1:0`) instead of the name `localhost`. A name is resolved by `hyperd` at bind time, so on a host where `localhost` resolves to `::1` first the engine would listen on `[::1]:<port>`, and clients and the `hyperdb-mcp` daemon's trust rule, which expect an IPv4 loopback endpoint, would not accept it. gRPC listeners already used `127.0.0.1`.
 - `ConnectionBuilder` and `AsyncConnectionBuilder` no longer print the password in their `Debug` output; it is shown as `<redacted>`, as `PoolConfig` already did.
 - `AsyncInserter` now writes each auto-flushed chunk to the socket (as the sync `Inserter` does) instead of only appending it to the connection's write buffer. Previously the entire COPY payload accumulated in client memory until `execute()`, and server-side rejections surfaced only there. Its docs no longer claim parity with `Inserter`: `add_row`, `add_optional`, `add_geography` and `add_data128` are sync-only.
 - `ConnectionBuilder` and `AsyncConnectionBuilder` now send `application_name` on Unix-socket and named-pipe connections too (it was applied to TCP only). The docs now state which settings each transport honors: `login_timeout` is TCP-only, and gRPC ignores `user`, `password` and `application_name`.
