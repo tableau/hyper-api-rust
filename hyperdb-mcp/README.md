@@ -294,14 +294,17 @@ hyperdb-mcp daemon          # Run as a daemon explicitly (rarely needed)
 
 State files live at `~/.hyperdb/` by default (override with `HYPERDB_STATE_DIR`).
 They record the `hyperd` endpoint, so the daemon restricts them to your own
-account: `0700` on the directories and `0600` on `daemon.json` on Unix, and on
-Windows the ACL a `%USERPROFILE%` subdirectory inherits (there is no explicit
-DACL, so on Windows a `HYPERDB_STATE_DIR` that other local users can read
-exposes the engine password). If you override the
-location, keep it somewhere that can carry those permissions — under your user
-profile on Windows, and on a filesystem that supports Unix modes on Unix (a
-network share or a FAT/exFAT volume takes its modes from mount options
-instead). The daemon warns rather than refusing to start when it cannot tighten
+account: `0700` on the directories and `0600` on `daemon.json` on Unix. On
+Windows the daemon gives the state directory, `logs/`, `engine/` and the files
+it writes an explicit *protected* DACL (inheritance from the parent is blocked)
+that grants full control to your account and `SYSTEM` only, and files created
+inside later inherit it, so a `HYPERDB_STATE_DIR` on a location other local
+users can read does not expose the engine password. Clients treat a Windows
+state directory whose ACL lets anyone besides you, `SYSTEM` or Administrators
+in as untrusted and use local mode. If you override the location, keep it on a
+filesystem that can carry those permissions — on Unix one that supports Unix
+modes (a network share or a FAT/exFAT volume takes its modes from mount
+options instead), on Windows NTFS. The daemon warns rather than refusing to start when it cannot tighten
 the directory, but it will not publish `daemon.json` into a file it cannot keep
 readable by you alone.
 

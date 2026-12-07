@@ -475,7 +475,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(crate) mod platform {
     use std::fs::OpenOptions;
     use std::hash::{BuildHasher, RandomState};
     use std::io;
@@ -573,8 +573,10 @@ mod platform {
         Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
     }
 
-    /// A security descriptor allowing only the current user, freed on drop.
-    struct UserOnlyDescriptor {
+    /// A security descriptor built from an SDDL string, freed on drop. The
+    /// pipe uses the current-user-only one; the state-directory ACLs in
+    /// `state_perms` build theirs through the same helper.
+    pub(crate) struct UserOnlyDescriptor {
         descriptor: *mut core::ffi::c_void,
     }
 
@@ -584,7 +586,12 @@ mod platform {
 
     impl UserOnlyDescriptor {
         fn new() -> io::Result<Self> {
-            let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
+            Self::from_sddl(&format!("D:P(A;;GA;;;{})", current_user_sid()?))
+        }
+
+        /// Convert `sddl` into a self-contained security descriptor.
+        pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
+            let sddl = wide(sddl);
             let mut descriptor = ptr::null_mut();
             // SAFETY: `sddl` is NUL-terminated and outlives the call;
             // `descriptor` is a valid out-pointer; the size out-parameter is
@@ -603,7 +610,12 @@ mod platform {
             Ok(Self { descriptor })
         }
 
-        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        /// The raw descriptor, valid while `self` is alive.
+        pub(crate) fn as_ptr(&self) -> *mut core::ffi::c_void {
+            self.descriptor
+        }
+
+        pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
             SECURITY_ATTRIBUTES {
                 nLength: u32::try_from(mem::size_of::<SECURITY_ATTRIBUTES>())
                     .expect("SECURITY_ATTRIBUTES is a few bytes"),
@@ -622,7 +634,7 @@ mod platform {
     }
 
     /// The current user's SID in string form (`S-1-5-21-...`).
-    fn current_user_sid() -> io::Result<String> {
+    pub(crate) fn current_user_sid() -> io::Result<String> {
         // SAFETY: the pseudo-handle of the current process needs no closing.
         token_user_sid(unsafe { GetCurrentProcess() })
     }
@@ -674,8 +686,16 @@ mod platform {
         // buffer is 8-byte aligned.
         let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
 
+        // `buffer` stays alive across the call, so `sid` is valid for it.
+        sid_to_string(sid)
+    }
+
+    /// Render `sid` as `S-1-...`.
+    ///
+    /// `sid` must point at a valid SID that stays alive for the call.
+    pub(crate) fn sid_to_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
         let mut text = ptr::null_mut();
-        // SAFETY: `sid` points into `buffer`, alive for the call; `text` is a
+        // SAFETY: the caller guarantees `sid` is a valid SID; `text` is a
         // valid out-pointer.
         if unsafe { ConvertSidToStringSidW(sid, &raw mut text) } == 0 {
             return Err(io::Error::last_os_error());

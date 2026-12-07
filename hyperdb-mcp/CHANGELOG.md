@@ -49,10 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the shared engine. `rejected_clients` mainly counts a bare `STOP` /
   `REPORT_HYPERD_ERROR` from an old CLI, or from a caller holding a stale
   token; its `hint` names both causes.
-  **Known limitation (Windows):** the engine password's protection relies on
-  the ACL a `%USERPROFILE%` subdirectory inherits for the default state
-  directory. There is no explicit DACL, so a `HYPERDB_STATE_DIR` on a location
-  other local users can read exposes the password.
+  On Windows the state directory, `logs/`, `engine/`, `daemon.json` and
+  `hyperd-auth.json` now get an explicit protected owner-only DACL (current
+  user and `SYSTEM`, inheritance from the parent blocked, inheritable to
+  later-created files), set at creation. `verify_state_dir_trusted` rejects a
+  state directory whose ACL admits anyone besides you, `SYSTEM` or
+  Administrators, so clients fall back to local mode.
 - **The daemon now requires a per-daemon control token on `STOP` and
   `REPORT_HYPERD_ERROR`.** Each daemon start draws 32 random bytes from the OS
   RNG and publishes them hex-encoded as `control_token` in the owner-only

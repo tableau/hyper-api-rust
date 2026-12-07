@@ -716,9 +716,10 @@ fn is_daemon_alive(endpoint: &HealthEndpoint) -> bool {
 ///
 /// On Windows the user profile is consulted first. MSYS2, Cygwin and Git Bash
 /// commonly set `HOME` to a path of their own outside `%USERPROFILE%`, and
-/// preferring it would put the state directory outside the profile — losing the
-/// inherited ACL that is the whole of the Windows protection for these files
-/// (see [`super::state_perms`]) without the user having asked for it. `HOME`
+/// preferring it would put the state directory outside the profile, somewhere
+/// its ACL may be wider than the user expects, without the user having asked
+/// for it. (The daemon applies an explicit protected DACL regardless, see
+/// [`super::state_perms`]; the profile just keeps the location predictable.) `HOME`
 /// stays as a last resort there, so a machine that resolved before still
 /// resolves. This is also the order the documentation above already described,
 /// and it matches `crate::paths::persistent_home_dir`.
