@@ -30,7 +30,7 @@
 //! - Client listens on `127.0.0.1:<ephemeral_port>`
 //! - Client starts hyperd with `--callback-connection=tab.tcp://127.0.0.1:<port>`
 //! - Hyper connects to this address and sends: `[1 byte length][N bytes descriptor]`
-//! - The descriptor is the actual listen endpoint (e.g., `tab.tcp://localhost:54321`)
+//! - The descriptor is the actual listen endpoint (e.g., `tab.tcp://127.0.0.1:54321`)
 //! - Connection stays open until shutdown is desired
 //!
 //! # Listen Modes
@@ -225,6 +225,26 @@ pub struct HyperProcess {
     pipe_name: Option<String>,
     /// The log directory where hyperd writes its log files.
     log_dir: Option<PathBuf>,
+}
+
+/// The `--listen-connection` descriptor for a `hyperd` that listens on TCP.
+///
+/// Every endpoint binds the numeric loopback address `127.0.0.1` rather than
+/// the name `localhost`. A name is resolved by `hyperd` at bind time, and on a
+/// host where `localhost` resolves to `::1` first the engine would listen on
+/// `[::1]:<port>` instead. Every client of this process, and the daemon's trust
+/// rule for a recorded endpoint, expects an IPv4 loopback address, so the
+/// listen address is fixed rather than left to name resolution. The libpq
+/// listener uses port 0, letting the OS pick a free port that `hyperd` reports
+/// back through the callback connection.
+fn tcp_listen_connection(listen_mode: ListenMode) -> String {
+    match listen_mode {
+        ListenMode::LibPq => "tab.tcp://127.0.0.1:0".to_string(),
+        ListenMode::Grpc { port } => format!("tcp.grpc://127.0.0.1:{port}"),
+        ListenMode::Both { grpc_port } => {
+            format!("tab.tcp://127.0.0.1:0,tcp.grpc://127.0.0.1:{grpc_port}")
+        }
+    }
 }
 
 impl HyperProcess {
@@ -495,13 +515,7 @@ impl HyperProcess {
                 }
             }
         } else {
-            match listen_mode {
-                ListenMode::LibPq => "tab.tcp://localhost:0".to_string(),
-                ListenMode::Grpc { port } => format!("tcp.grpc://127.0.0.1:{port}"),
-                ListenMode::Both { grpc_port } => {
-                    format!("tab.tcp://localhost:0,tcp.grpc://127.0.0.1:{grpc_port}")
-                }
-            }
+            tcp_listen_connection(listen_mode)
         };
 
         #[cfg(windows)]
@@ -515,23 +529,11 @@ impl HyperProcess {
                 }
             }
         } else {
-            match listen_mode {
-                ListenMode::LibPq => "tab.tcp://localhost:0".to_string(),
-                ListenMode::Grpc { port } => format!("tcp.grpc://127.0.0.1:{port}"),
-                ListenMode::Both { grpc_port } => {
-                    format!("tab.tcp://localhost:0,tcp.grpc://127.0.0.1:{grpc_port}")
-                }
-            }
+            tcp_listen_connection(listen_mode)
         };
 
         #[cfg(not(any(unix, windows)))]
-        let listen_connection = match listen_mode {
-            ListenMode::LibPq => "tab.tcp://localhost:0".to_string(),
-            ListenMode::Grpc { port } => format!("tcp.grpc://127.0.0.1:{}", port),
-            ListenMode::Both { grpc_port } => {
-                format!("tab.tcp://localhost:0,tcp.grpc://127.0.0.1:{}", grpc_port)
-            }
-        };
+        let listen_connection = tcp_listen_connection(listen_mode);
 
         cmd.arg("--listen-connection").arg(&listen_connection);
 
@@ -892,7 +894,7 @@ impl HyperProcess {
 
     /// Returns the libpq endpoint for connecting to this instance.
     ///
-    /// The endpoint is in the format "host:port" (e.g., "localhost:54321").
+    /// The endpoint is in the format "host:port" (e.g., "127.0.0.1:54321").
     ///
     /// Returns `None` if the process was started in gRPC-only mode.
     /// Use [`grpc_endpoint`](Self::grpc_endpoint) for gRPC connections.
@@ -1450,6 +1452,36 @@ impl Parameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_listen_connection_binds_the_numeric_loopback_address() {
+        assert_eq!(
+            tcp_listen_connection(ListenMode::LibPq),
+            "tab.tcp://127.0.0.1:0"
+        );
+        assert_eq!(
+            tcp_listen_connection(ListenMode::Grpc { port: 7484 }),
+            "tcp.grpc://127.0.0.1:7484"
+        );
+        assert_eq!(
+            tcp_listen_connection(ListenMode::Both { grpc_port: 7484 }),
+            "tab.tcp://127.0.0.1:0,tcp.grpc://127.0.0.1:7484"
+        );
+    }
+
+    #[test]
+    fn tcp_listen_connection_never_names_localhost() {
+        for mode in [
+            ListenMode::LibPq,
+            ListenMode::Grpc { port: 1 },
+            ListenMode::Both { grpc_port: 1 },
+        ] {
+            assert!(
+                !tcp_listen_connection(mode).contains("localhost"),
+                "{mode:?} must bind a numeric address, not a name"
+            );
+        }
+    }
 
     #[test]
     fn test_parameters() {
