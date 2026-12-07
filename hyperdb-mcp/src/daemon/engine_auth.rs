@@ -67,6 +67,7 @@ use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The one user the shared engine admits. `hyperd`'s own default initial user
 /// name, so a client that never read the record still names a user that exists.
@@ -93,10 +94,23 @@ fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
 /// The shared engine's password: 32 bytes from the OS RNG as URL-safe text.
 ///
 /// `Debug` is redacted so a `{:?}` of a record, a credential pair or an error
-/// cannot put it in a log or a doctor report.
+/// cannot put it in a log or a doctor report. The buffer is zeroized on drop,
+/// so every clone is wiped too.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct EnginePassword(String);
+
+impl Zeroize for EnginePassword {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for EnginePassword {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
 
 impl EnginePassword {
     /// Draw a fresh password from the operating system's RNG.
@@ -105,9 +119,9 @@ impl EnginePassword {
     /// Returns an error if the OS RNG is unavailable; the daemon then refuses to
     /// start rather than run with a guessable password.
     pub fn generate() -> io::Result<Self> {
-        let mut bytes = [0_u8; PASSWORD_BYTES];
-        fill_random(&mut bytes)?;
-        Ok(Self(URL_SAFE_NO_PAD.encode(bytes)))
+        let mut bytes = Zeroizing::new([0_u8; PASSWORD_BYTES]);
+        fill_random(bytes.as_mut())?;
+        Ok(Self(URL_SAFE_NO_PAD.encode(*bytes)))
     }
 
     /// Wrap an existing password (a record read from `daemon.json`).
@@ -147,22 +161,22 @@ pub struct EngineCredentials {
 /// terminal and hangs when its input is piped.
 #[must_use]
 pub fn scram_verifier(password: &str, salt: &[u8]) -> String {
-    fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    fn hmac_sha256(key: &[u8], data: &[u8]) -> Zeroizing<Vec<u8>> {
         let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts a key of any size");
         mac.update(data);
-        mac.finalize().into_bytes().to_vec()
+        Zeroizing::new(mac.finalize().into_bytes().to_vec())
     }
 
-    let mut salted = [0_u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, SCRAM_ITERATIONS, &mut salted);
-    let client_key = hmac_sha256(&salted, b"Client Key");
-    let stored_key = Sha256::digest(&client_key);
-    let server_key = hmac_sha256(&salted, b"Server Key");
+    let mut salted = Zeroizing::new([0_u8; 32]);
+    pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, SCRAM_ITERATIONS, salted.as_mut());
+    let client_key = hmac_sha256(salted.as_ref(), b"Client Key");
+    let stored_key = Zeroizing::new(Sha256::digest(client_key.as_slice()).to_vec());
+    let server_key = hmac_sha256(salted.as_ref(), b"Server Key");
     format!(
         "SCRAM-SHA-256${SCRAM_ITERATIONS}:{}${}:{}",
         BASE64.encode(salt),
-        BASE64.encode(stored_key),
-        BASE64.encode(server_key)
+        BASE64.encode(stored_key.as_slice()),
+        BASE64.encode(server_key.as_slice())
     )
 }
 
@@ -398,6 +412,20 @@ mod tests {
         let base = scram_verifier("pencil", b"0123456789abcdef");
         assert_ne!(base, scram_verifier("pencil", b"fedcba9876543210"));
         assert_ne!(base, scram_verifier("pen", b"0123456789abcdef"));
+    }
+
+    /// Drop-wiping is not observable safely, so exercise the `Zeroize` impl
+    /// that `Drop` calls: the buffer is emptied, and `Debug` stays redacted.
+    #[test]
+    fn zeroize_wipes_the_password_and_debug_stays_redacted() {
+        let mut password = EnginePassword::new("hunter2-secret");
+        let clone = password.clone();
+        assert_eq!(format!("{password:?}"), "EnginePassword(<redacted>)");
+        password.zeroize();
+        assert_eq!(password.as_str(), "");
+        assert_eq!(format!("{password:?}"), "EnginePassword(<redacted>)");
+        // A clone is an independent buffer, unaffected by wiping the original.
+        assert_eq!(clone.as_str(), "hunter2-secret");
     }
 
     #[test]

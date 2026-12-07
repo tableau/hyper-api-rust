@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The shared engine's password and the SCRAM verifier intermediates are
+  zeroized.** `EnginePassword` wipes its buffer on drop (clones included), and
+  the raw random bytes, salted password, client key, stored key and server key
+  derived in `scram_verifier` are held in `Zeroizing` buffers, so they no longer
+  linger in freed memory.
+
 - **The shared daemon's `hyperd` now listens on loopback TCP behind a generated
   password instead of an IPC socket.** Each daemon draws a 32-byte password,
   installs a SCRAM-SHA-256 verifier for `tableau_internal_user` through an
