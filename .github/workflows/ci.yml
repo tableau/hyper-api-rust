@@ -210,16 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
-        include:
-          # Linux ARM is advisory while it is being brought up: it must not
-          # gate merges. It runs against the pinned engine like every other
-          # leg. Promote it by moving `ubuntu-24.04-arm` into `os` above (and
-          # dropping `experimental`) once it has proven stable.
-          - os: ubuntu-24.04-arm
-            experimental: true
-    # `experimental` is unset (null) on the gating legs, so this is false there.
-    continue-on-error: ${{ matrix.experimental == true }}
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-2025]
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space (Linux only)
@@ -348,7 +339,7 @@ jobs:
           npm test
 
   node-bindings-arm:
-    # Advisory twin of `node-bindings` on a native Linux ARM runner. Kept as a
+    # Twin of `node-bindings` on a native Linux ARM runner. Kept as a
     # separate job (not a matrix leg) so the required check name
     # `hyperdb-api-node (build + smoke)` is unchanged. It builds the napi addon
     # for aarch64-unknown-linux-gnu and runs the smoke test against the first
@@ -356,7 +347,6 @@ jobs:
     name: hyperdb-api-node (build + smoke, linux-arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - name: Install system libraries
