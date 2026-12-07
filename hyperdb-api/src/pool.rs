@@ -235,6 +235,7 @@ impl std::fmt::Debug for RecycleStrategy {
 
 /// Configuration for the async connection pool.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PoolConfig {
     /// Server endpoint (e.g., "localhost:7483" or "<http://localhost:7484>")
     pub endpoint: String,
@@ -815,6 +816,7 @@ impl std::fmt::Debug for SyncRecycleStrategy {
 /// a blocking syscall and are therefore **async-only** ([`PoolConfig`]); they
 /// are intentionally absent here to avoid pulling Tokio into the sync path.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SyncPoolConfig {
     /// Server endpoint (e.g., "localhost:7483").
     pub endpoint: String,

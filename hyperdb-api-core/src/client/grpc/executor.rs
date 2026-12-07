@@ -60,6 +60,11 @@ use super::proto::{
 };
 use super::result::{GrpcQueryResult, GrpcResultChunk};
 
+/// Pause before re-opening `GetQueryInfo` after the server closed the status
+/// stream without a terminal status, so an immediately-closing server cannot
+/// cause a busy loop.
+const STATUS_REPOLL_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// State of the query executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExecutorState {
@@ -473,32 +478,36 @@ where
             .as_mut()
             .ok_or_else(|| Error::protocol("QueryInfo stream not initialized"))?;
 
-        if let Some(info) = stream.message().await.map_err(from_grpc_status)? {
-            match info.content {
-                Some(QueryInfoContent::QueryStatus(status)) => {
-                    self.process_query_status(status.clone());
+        let Some(info) = stream.message().await.map_err(from_grpc_status)? else {
+            // The server closed the status stream. Leaving the state at
+            // `ReadStatus` would re-poll the exhausted stream forever (it keeps
+            // returning `None`), so drop it and open a fresh `GetQueryInfo`
+            // call instead, after a short pause so a server that closes the
+            // stream immediately cannot turn this into a busy loop.
+            self.query_info_stream = None;
+            tokio::time::sleep(STATUS_REPOLL_DELAY).await;
+            self.state = ExecutorState::RequestStatus;
+            return Ok(());
+        };
+        match info.content {
+            Some(QueryInfoContent::QueryStatus(status)) => {
+                self.process_query_status(status.clone());
 
-                    match CompletionStatus::try_from(status.completion_status)
-                        .unwrap_or(CompletionStatus::RunningOrUnspecified)
-                    {
-                        CompletionStatus::Finished | CompletionStatus::ResultsProduced => {
-                            debug!("Query finished, requesting results");
-                            self.state = ExecutorState::RequestResults;
-                        }
-                        CompletionStatus::RunningOrUnspecified => {
-                            // Keep polling
-                            self.state = ExecutorState::RequestStatus;
-                        }
+                match CompletionStatus::try_from(status.completion_status)
+                    .unwrap_or(CompletionStatus::RunningOrUnspecified)
+                {
+                    CompletionStatus::Finished | CompletionStatus::ResultsProduced => {
+                        debug!("Query finished, requesting results");
+                        self.state = ExecutorState::RequestResults;
                     }
-                }
-                Some(QueryInfoContent::BinarySchema(_) | QueryInfoContent::StringSchema(_)) => {
-                    // Schema received - just continue polling
-                    self.state = ExecutorState::RequestStatus;
-                }
-                None => {
-                    self.state = ExecutorState::RequestStatus;
+                    // The request set `streaming: true`, so the server keeps
+                    // pushing updates on this stream: keep reading it rather
+                    // than opening a new `GetQueryInfo` call per message.
+                    CompletionStatus::RunningOrUnspecified => {}
                 }
             }
+            // Schema or empty update: keep reading the same stream.
+            Some(QueryInfoContent::BinarySchema(_) | QueryInfoContent::StringSchema(_)) | None => {}
         }
 
         Ok(())
