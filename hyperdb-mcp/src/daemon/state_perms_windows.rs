@@ -22,7 +22,7 @@
 //! `SYSTEM` (`SY`) is included on purpose. It is the account that backup,
 //! indexing and anti-virus services run as, and locking it out only makes those
 //! fail noisily. It is not a confidentiality loss: `SYSTEM` can take ownership
-//! of any file anyway, and an Unix `root` reads a `0600` file as well.
+//! of any file anyway, and a Unix `root` reads a `0600` file as well.
 //! Administrators and `Users`/`Everyone` are not granted anything by us.
 //!
 //! # The trust rule ([`verify_dir_trusted`])
@@ -34,9 +34,32 @@
 //! owner must be one of the same. Administrators are tolerated for the same
 //! reason Unix tolerates `root`: an administrator can take any file anyway, and
 //! a default `%USERPROFILE%` subdirectory inherits an ACL that lists them, so
-//! requiring otherwise would reject the default location. Any other principal
-//! (`Users`, `Everyone`, `Authenticated Users`, another account) or an
-//! unfamiliar kind of allow ACE makes the directory untrusted.
+//! requiring otherwise would reject the default location. For the same reason
+//! an *elevated* daemon, whose new objects are owned by
+//! `BUILTIN\Administrators` rather than by the user, is tolerated. Any other
+//! principal (`Users`, `Everyone`, `Authenticated Users`, another account) or
+//! an ACE kind this check does not recognise makes the directory untrusted.
+//! ACE kinds are matched against an allow-list: plain allow entries are
+//! checked by SID, deny entries only restrict, and the SACL-only kinds (audit,
+//! alarm, mandatory label and similar) cannot grant access and are ignored
+//! explicitly; every other kind, including the compound, object and callback
+//! allow flavours, is refused.
+//!
+//! A state *file* is held to the same rule and must in addition carry no
+//! inherited ACE and a non-null DACL. The `SE_DACL_PROTECTED` bit is not
+//! required: the effective access is what matters, and nothing guarantees the
+//! bit survives creation from a `SECURITY_ATTRIBUTES` descriptor.
+//!
+//! # Applying a DACL to an existing object
+//!
+//! [`restrict_dir`] and [`restrict_file`] first read the object's DACL and do
+//! nothing when it is already the one we would set (protected, exactly the
+//! current user and `SYSTEM`, the expected inheritance flags), so the steady
+//! state is one read. When a change is needed they use `SetFileSecurityW`,
+//! which replaces the DACL of that one object and, unlike
+//! `SetNamedSecurityInfoW`, does **not** push inheritable ACEs down onto every
+//! descendant. Existing children keep whatever ACEs they have, apart from the
+//! regular files directly inside the directory, which the caller sweeps itself.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -51,12 +74,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce,
-    GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+    GetAclInformation, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, SetFileSecurityW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, READ_CONTROL,
@@ -73,13 +96,30 @@ const SID_ADMINISTRATORS: &str = "S-1-5-32-544";
 /// `CREATOR OWNER`, the placeholder that resolves to the object's owner.
 const SID_CREATOR_OWNER: &str = "S-1-3-0";
 
-/// `ACCESS_ALLOWED_ACE_TYPE` and the other ACE kinds that can grant access.
+/// `ACE_HEADER.AceFlags` for the inheritable form we write on directories
+/// (`OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`).
+const ACE_FLAGS_DIR: u8 = 0x03;
+/// `ACE_HEADER.AceFlags` bit: the entry was inherited (`INHERITED_ACE`).
+const ACE_FLAG_INHERITED: u8 = 0x10;
+
+/// `ACCESS_ALLOWED_ACE_TYPE`: the one allow kind this check understands.
 const ACE_ALLOWED: u8 = 0;
+/// `ACCESS_DENIED_ACE_TYPE`.
 const ACE_DENIED: u8 = 1;
-const ACE_ALLOWED_COMPOUND: u8 = 4;
-const ACE_ALLOWED_OBJECT: u8 = 5;
-const ACE_ALLOWED_CALLBACK: u8 = 9;
-const ACE_ALLOWED_CALLBACK_OBJECT: u8 = 11;
+
+/// Whether `kind` only ever *restricts* access: the deny family (plain,
+/// object, callback, callback-object).
+const fn is_deny_kind(kind: u8) -> bool {
+    matches!(kind, 1 | 6 | 10 | 12)
+}
+
+/// Whether `kind` is SACL-only (audit, alarm, mandatory label, resource
+/// attribute, scoped policy, process trust label, access filter): it cannot
+/// appear in a DACL and grants nothing, so it is ignored explicitly rather than
+/// by default.
+const fn is_sacl_only_kind(kind: u8) -> bool {
+    matches!(kind, 2 | 3 | 7 | 8 | 13..=21)
+}
 
 /// The SDDL for a state directory owned by `sid`.
 fn dir_sddl(sid: &str) -> String {
@@ -170,52 +210,83 @@ pub(super) fn create_new_file(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// Apply the protected directory DACL to an existing directory.
+/// Apply the protected directory DACL to an existing directory, unless it
+/// already has exactly that.
 pub(super) fn restrict_dir(dir: &Path) -> io::Result<()> {
-    apply_protected(dir, &dir_sddl(&current_user_sid()?))
+    let user = current_user_sid()?;
+    if is_already_private(&security_of_path(dir)?, &user, ACE_FLAGS_DIR) {
+        return Ok(());
+    }
+    apply_protected(dir, &dir_sddl(&user))
 }
 
-/// Apply the protected file DACL to an existing file.
+/// Apply the protected file DACL to an existing file, unless it already has
+/// exactly that.
 pub(super) fn restrict_file(file: &Path) -> io::Result<()> {
-    apply_protected(file, &file_sddl(&current_user_sid()?))
+    let user = current_user_sid()?;
+    if is_already_private(&security_of_path(file)?, &user, 0) {
+        return Ok(());
+    }
+    apply_protected(file, &file_sddl(&user))
+}
+
+/// Whether `security` is already what [`apply_protected`] would produce: a
+/// protected DACL whose entries are exactly `user` and `SYSTEM` (allow, not
+/// inherited), each carrying exactly `ace_flags`.
+///
+/// Deliberately stricter than [`judge`], which tolerates Administrators: such
+/// an ACL is *trusted* but is still tightened to ours. The access mask is not
+/// compared; a differing mask on one of our two principals is no
+/// confidentiality problem.
+fn is_already_private(security: &Security, user: &str, ace_flags: u8) -> bool {
+    if !security.has_dacl || !security.protected {
+        return false;
+    }
+    let mut seen_user = false;
+    let mut seen_system = false;
+    for ace in &security.aces {
+        if ace.kind != ACE_ALLOWED || ace.flags != ace_flags {
+            return false;
+        }
+        if ace.sid == user {
+            seen_user = true;
+        } else if ace.sid == SID_SYSTEM {
+            seen_system = true;
+        } else {
+            return false;
+        }
+    }
+    seen_user && seen_system
 }
 
 /// Replace `path`'s DACL with the one in `sddl`, blocking inheritance.
+///
+/// Uses `SetFileSecurityW`, which changes this one object only. It does not
+/// re-apply inheritable ACEs to descendants the way `SetNamedSecurityInfoW`
+/// does, so the cost does not scale with the size of the tree under `path`.
 fn apply_protected(path: &Path, sddl: &str) -> io::Result<()> {
+    set_dacl(path, sddl, PROTECTED_DACL_SECURITY_INFORMATION)
+}
+
+/// Set `path`'s DACL from `sddl`; `inheritance` is the
+/// `(UN)PROTECTED_DACL_SECURITY_INFORMATION` flag choosing whether the result
+/// blocks inheritance.
+fn set_dacl(path: &Path, sddl: &str, inheritance: u32) -> io::Result<()> {
     let descriptor = UserOnlyDescriptor::from_sddl(sddl)?;
-    let mut present = 0;
-    let mut defaulted = 0;
-    let mut dacl: *mut ACL = ptr::null_mut();
-    // SAFETY: the descriptor is valid for the call; the out-pointers are valid.
-    let ok = unsafe {
-        GetSecurityDescriptorDacl(
-            descriptor.as_ptr(),
-            &raw mut present,
-            &raw mut dacl,
-            &raw mut defaulted,
-        )
-    };
-    if ok == 0 || present == 0 || dacl.is_null() {
-        return Err(io::Error::other("the state DACL descriptor has no DACL"));
-    }
     let wide = wide_path(path)?;
-    // SAFETY: `wide` is NUL-terminated; `dacl` points into `descriptor`, alive
-    // for the call; the unused owner/group/SACL arguments are null.
-    let status = unsafe {
-        SetNamedSecurityInfoW(
+    // SAFETY: `wide` is NUL-terminated; `descriptor` owns a valid security
+    // descriptor carrying a DACL and outlives the call.
+    let ok = unsafe {
+        SetFileSecurityW(
             wide.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            dacl,
-            ptr::null(),
+            DACL_SECURITY_INFORMATION | inheritance,
+            descriptor.as_ptr(),
         )
     };
-    if status == 0 {
-        Ok(())
+    if ok == 0 {
+        Err(io::Error::last_os_error())
     } else {
-        Err(win32_error(status))
+        Ok(())
     }
 }
 
@@ -258,7 +329,12 @@ unsafe fn read_security(
     dacl: *mut ACL,
     descriptor: *mut c_void,
 ) -> io::Result<Security> {
-    let owner = sid_to_string(owner)?;
+    if owner.is_null() {
+        return Err(io::Error::other("the object reports no owner"));
+    }
+    // SAFETY: `owner` is non-null and, per this function's contract, points at
+    // the owner SID inside the live descriptor.
+    let owner = unsafe { sid_to_string(owner) }?;
     let mut control = 0_u16;
     let mut revision = 0_u32;
     // SAFETY: the descriptor is valid per this function's contract.
@@ -309,7 +385,9 @@ unsafe fn read_security(
                     .SidStart)
                     .cast::<c_void>()
             };
-            sid_to_string(sid_start)?
+            // SAFETY: `sid_start` points at the SID embedded in this ACE of the
+            // live descriptor, which is valid for the call.
+            unsafe { sid_to_string(sid_start) }?
         } else {
             String::new()
         };
@@ -406,21 +484,19 @@ fn judge(security: &Security, user_sid: &str) -> Result<(), String> {
         if ace.flags & ACE_FLAG_INHERIT_ONLY != 0 {
             continue; // applies to future children, not to this object
         }
+        // Allow-list: anything not named here is refused.
         match ace.kind {
-            ACE_ALLOWED if !permitted(&ace.sid) => {
+            ACE_ALLOWED if permitted(&ace.sid) => {}
+            ACE_ALLOWED => {
                 return Err(format!("its access list grants access to {}", ace.sid));
             }
-            ACE_ALLOWED_COMPOUND
-            | ACE_ALLOWED_OBJECT
-            | ACE_ALLOWED_CALLBACK
-            | ACE_ALLOWED_CALLBACK_OBJECT => {
-                return Err(
-                    "its access list has an access-granting entry of a kind this \
-                            check does not understand"
-                        .to_string(),
-                );
+            kind if is_deny_kind(kind) || is_sacl_only_kind(kind) => {}
+            kind => {
+                return Err(format!(
+                    "its access list has an entry of a kind this check does not \
+                     understand (type {kind})"
+                ));
             }
-            _ => {}
         }
     }
     Ok(())
@@ -448,29 +524,46 @@ pub(super) fn verify_dir_trusted(dir: &Path) -> io::Result<()> {
 }
 
 /// The Windows `chmod_descriptor`: the file was created with its protected
-/// DACL, so this confirms what is on disk is trusted (and not, say, replaced by
-/// an inherited, wider one) before any secret is written.
+/// DACL, so this confirms what is on disk is trusted before any secret is
+/// written.
+///
+/// Trusted means [`judge`] passes (only permitted principals are allowed in),
+/// the DACL is non-null, and no entry is inherited. The `SE_DACL_PROTECTED` bit
+/// is *not* required: NTFS is not guaranteed to retain it from a creator
+/// descriptor, and requiring it would stop the daemon from starting; the absence
+/// of inherited entries is what actually shows the parent's ACL did not leak in.
+///
+/// The error does not name the file (only a handle is available here); the
+/// caller adds the path.
 pub(super) fn verify_file_trusted(file: &File) -> io::Result<()> {
     let security = security_of_file(file)?;
-    if !security.protected {
-        return Err(untrusted(
-            "the state file",
-            "being written",
-            "it still inherits access entries from its directory",
-        ));
+    judge_file(&security, &current_user_sid()?).map_err(|reason| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the state file being written is not private to you: {reason}"),
+        )
+    })
+}
+
+/// [`judge`] plus the file-only rule that nothing is inherited.
+fn judge_file(security: &Security, user_sid: &str) -> Result<(), String> {
+    judge(security, user_sid)?;
+    if security
+        .aces
+        .iter()
+        .any(|ace| ace.flags & ACE_FLAG_INHERITED != 0)
+    {
+        return Err("it still inherits access entries from its directory".to_string());
     }
-    judge(&security, &current_user_sid()?)
-        .map_err(|reason| untrusted("the state file", "being written", &reason))
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
+    use windows_sys::Win32::Security::UNPROTECTED_DACL_SECURITY_INFORMATION;
 
     use super::*;
-
-    /// `ACE_HEADER.AceFlags` bit: the entry was inherited (`INHERITED_ACE`).
-    const ACE_FLAG_INHERITED: u8 = 0x10;
 
     fn user() -> String {
         current_user_sid().expect("the test process has a user SID")
@@ -496,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn a_created_directory_has_a_protected_owner_only_dacl() {
+    fn a_created_directory_has_an_owner_only_dacl_with_nothing_inherited() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("state").join("nested");
 
@@ -504,7 +597,9 @@ mod tests {
 
         for path in [dir.clone(), dir.parent().unwrap().to_path_buf()] {
             let security = security_of_path(&path).unwrap();
-            assert!(security.protected, "{path:?} must block inheritance");
+            // The protected bit is not asserted on its own: whether it is
+            // retained from a creator descriptor is the filesystem's call. What
+            // matters, and what it implies, is that nothing was inherited.
             assert!(
                 security
                     .aces
@@ -538,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn an_atomically_written_file_has_a_protected_owner_only_dacl() {
+    fn an_atomically_written_file_has_an_owner_only_dacl_with_nothing_inherited() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("state");
         create_dir_all(&dir).unwrap();
@@ -549,7 +644,6 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");
         let security = security_of_path(&path).unwrap();
-        assert!(security.protected, "{security:?}");
         assert!(
             security
                 .aces
@@ -558,6 +652,170 @@ mod tests {
             "{security:?}"
         );
         assert_eq!(principals(&security), expected_principals(), "{security:?}");
+        judge_file(&security, &user()).expect("the published file passes the file trust rule");
+    }
+
+    #[test]
+    fn verify_file_trusted_accepts_our_file_and_rejects_an_extra_ace() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("state");
+        create_dir_all(&dir).unwrap();
+        let path = dir.join("secret.json");
+        drop(create_new_file(&path).unwrap());
+
+        verify_file_trusted(&File::open(&path).unwrap())
+            .expect("a file created with our DACL is trusted");
+
+        let me = user();
+        for extra in ["BU", "WD"] {
+            apply_protected(
+                &path,
+                &format!("D:P(A;;FA;;;{me})(A;;FA;;;SY)(A;;FA;;;{extra})"),
+            )
+            .unwrap();
+            let error = verify_file_trusted(&File::open(&path).unwrap())
+                .expect_err("an extra principal must make the file untrusted");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_non_protected_profile_shaped_dacl_is_trusted() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("state");
+        create_dir_all(&dir).unwrap();
+        let me = user();
+
+        set_dacl(
+            &dir,
+            &format!("D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})"),
+            UNPROTECTED_DACL_SECURITY_INFORMATION,
+        )
+        .unwrap();
+
+        verify_dir_trusted(&dir)
+            .expect("SYSTEM, Administrators and you, not protected, is the default profile shape");
+    }
+
+    #[test]
+    fn a_second_ensure_on_a_correct_directory_changes_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("state");
+        super::super::ensure_owner_only_dir(&dir).unwrap();
+        assert!(
+            is_already_private(&security_of_path(&dir).unwrap(), &user(), ACE_FLAGS_DIR),
+            "a directory we created must be recognised as already correct"
+        );
+
+        // A grandchild is outside the one-level file sweep, so only a recursive
+        // DACL write on `dir` could alter it.
+        let nested = dir.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let grandchild = nested.join("hyperd.log");
+        std::fs::write(&grandchild, b"log").unwrap();
+        set_dacl(
+            &grandchild,
+            &format!("D:(A;;FA;;;{})(A;;FA;;;SY)(A;;FR;;;BU)", user()),
+            UNPROTECTED_DACL_SECURITY_INFORMATION,
+        )
+        .unwrap();
+        let before = format!("{:?}", security_of_path(&grandchild).unwrap());
+
+        super::super::ensure_owner_only_dir(&dir).unwrap();
+
+        let after = format!("{:?}", security_of_path(&grandchild).unwrap());
+        assert_eq!(before, after, "a re-run must not rewrite descendants");
+    }
+
+    #[test]
+    fn is_already_private_is_strict_about_principals_flags_and_protection() {
+        let me = user();
+        let ace = |kind, flags, sid: &str| Ace {
+            kind,
+            flags,
+            sid: sid.to_string(),
+        };
+        let build = |protected, aces| Security {
+            owner: user(),
+            has_dacl: true,
+            protected,
+            aces,
+        };
+        let good = || {
+            vec![
+                ace(ACE_ALLOWED, ACE_FLAGS_DIR, &me),
+                ace(ACE_ALLOWED, ACE_FLAGS_DIR, SID_SYSTEM),
+            ]
+        };
+        assert!(is_already_private(&build(true, good()), &me, ACE_FLAGS_DIR));
+        assert!(!is_already_private(
+            &build(false, good()),
+            &me,
+            ACE_FLAGS_DIR
+        ));
+        assert!(!is_already_private(&build(true, good()), &me, 0));
+        let mut with_admins = good();
+        with_admins.push(ace(ACE_ALLOWED, ACE_FLAGS_DIR, SID_ADMINISTRATORS));
+        assert!(!is_already_private(
+            &build(true, with_admins),
+            &me,
+            ACE_FLAGS_DIR
+        ));
+        assert!(!is_already_private(
+            &build(true, vec![ace(ACE_ALLOWED, ACE_FLAGS_DIR, &me)]),
+            &me,
+            ACE_FLAGS_DIR
+        ));
+    }
+
+    #[test]
+    fn judge_rejects_a_foreign_owner_and_unknown_ace_kinds() {
+        let me = user();
+        let base = |owner: &str, kind: u8| Security {
+            owner: owner.to_string(),
+            has_dacl: true,
+            protected: true,
+            aces: vec![Ace {
+                kind,
+                flags: 0,
+                sid: me.clone(),
+            }],
+        };
+        judge(&base(&me, ACE_ALLOWED), &me).expect("baseline passes");
+        judge(&base(SID_ADMINISTRATORS, ACE_ALLOWED), &me)
+            .expect("an elevated daemon's Administrators-owned objects are tolerated");
+        assert!(
+            judge(&base("S-1-5-21-1-2-3-500", ACE_ALLOWED), &me).is_err(),
+            "another account as owner is untrusted"
+        );
+        for kind in [4_u8, 5, 9, 11, 22, 255] {
+            assert!(
+                judge(&base(&me, kind), &me).is_err(),
+                "ACE type {kind} must be refused"
+            );
+        }
+        for kind in [1_u8, 2, 3, 6, 10, 12, 17] {
+            judge(&base(&me, kind), &me).unwrap_or_else(|reason| {
+                panic!("restricting or SACL-only ACE type {kind} must be accepted: {reason}")
+            });
+        }
+    }
+
+    #[test]
+    fn judge_file_rejects_an_inherited_entry() {
+        let me = user();
+        let security = Security {
+            owner: me.clone(),
+            has_dacl: true,
+            protected: false,
+            aces: vec![Ace {
+                kind: ACE_ALLOWED,
+                flags: ACE_FLAG_INHERITED,
+                sid: me.clone(),
+            }],
+        };
+        assert!(judge_file(&security, &me).is_err());
+        judge(&security, &me).expect("the directory rule alone tolerates inherited entries");
     }
 
     #[test]
@@ -572,7 +830,13 @@ mod tests {
 
         for path in [&dir, &file] {
             let security = security_of_path(path).unwrap();
-            assert!(security.protected, "{path:?}: {security:?}");
+            assert!(
+                security
+                    .aces
+                    .iter()
+                    .all(|ace| ace.flags & ACE_FLAG_INHERITED == 0),
+                "{path:?}: {security:?}"
+            );
             assert_eq!(principals(&security), expected_principals(), "{path:?}");
         }
     }

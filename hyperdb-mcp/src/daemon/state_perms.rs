@@ -14,8 +14,12 @@
 //!
 //! Restricting the *directory* is the main lever on `logs/`: `hyperd` is a
 //! separate process writing its own log files under its own umask, so the mode
-//! it gives a freshly rotated log is not ours to choose, and a `0700` directory
-//! settles the path to every file inside, whoever wrote it. Files already
+//! it gives a freshly rotated log is not ours to choose, and on Unix a `0700`
+//! directory settles the path to every file inside, whoever wrote it. (Windows
+//! grants the "bypass traverse checking" privilege by default, so a DACL on the
+//! directory does not by itself close the path to a file inside: there the
+//! files carry the directory's inheritable ACEs, and are swept as described
+//! below.) Files already
 //! present are tightened too, best effort — closing the directory does nothing
 //! about a descriptor or hard link taken while it was still open, which is the
 //! state an upgrade actually meets.
@@ -38,8 +42,12 @@
 //!   `D:P(A;;FA;;;<you>)(A;;FA;;;SY)` through `SECURITY_ATTRIBUTES`, before any
 //!   byte is written, and its DACL is read back and checked before the secret
 //!   goes in;
-//! * pre-existing directories and the files directly inside them are replaced
-//!   with the same protected DACLs, best effort, like the Unix `chmod` sweep.
+//! * a pre-existing directory, and the regular files directly inside it, are
+//!   given the same protected DACLs, best effort, like the Unix `chmod` sweep.
+//!   An object whose DACL is already exactly that is left alone, so the steady
+//!   state costs a read. A change replaces the DACL of that one object only
+//!   (`SetFileSecurityW`); it is not pushed down onto sub-directories or the
+//!   files in them, which keep the ACEs they have.
 //!
 //! `SYSTEM` is granted because backup, indexing and anti-virus services run as
 //! it and would otherwise fail noisily; it can take ownership of any file
@@ -49,7 +57,9 @@
 //! allow entries name anyone other than you, `SYSTEM`, `BUILTIN\Administrators`
 //! (tolerated like Unix `root`, and listed by a default `%USERPROFILE%` ACL, so
 //! the default location stays trusted) or `CREATOR OWNER`, when it has no DACL,
-//! or when its owner is none of those. Clients then use local mode.
+//! when it holds an ACE kind the check does not understand, or when its owner
+//! is none of those. An elevated daemon's objects are owned by
+//! `BUILTIN\Administrators`, and that is tolerated. Clients then use local mode.
 //!
 //! Setting `HYPERDB_STATE_DIR` is the user's own call; inheriting a `HOME` from
 //! an MSYS2, Cygwin or Git Bash shell is not, so
@@ -83,13 +93,19 @@ const STATE_FILE_MODE: u32 = 0o600;
 /// and goes straight to local mode.
 ///
 /// A symlink to a directory is judged by its target. On Windows the check is
-/// the DACL rule in the module docs: no allow entry for anyone but you,
-/// `SYSTEM` and the Administrators group.
+/// the DACL rule in the module docs: the directory must have a DACL, no
+/// effective allow entry may name anyone but you, `SYSTEM`, the Administrators
+/// group or `CREATOR OWNER`, no allow entry may be of an unrecognised kind, and
+/// the owner must be one of those same principals.
 ///
 /// # Errors
-/// Returns `PermissionDenied` naming the path when the directory is not owned
-/// by the current user or is writable by its group or by others, and the
-/// underlying error when it cannot be inspected.
+/// On Unix, returns `PermissionDenied` naming the path when the directory is
+/// not owned by the current user or is writable by its group or by others. On
+/// Windows, returns `PermissionDenied` naming the path when the owner is none
+/// of the permitted principals, the DACL is null, or an effective ACE grants a
+/// principal outside that set or is of an unrecognised kind. On both, returns
+/// the underlying error when the directory cannot be inspected, and
+/// `NotADirectory` when `dir` is not a directory.
 pub fn verify_state_dir_trusted(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -242,7 +258,9 @@ fn restrict_existing_dir(dir: &Path) {
 /// the state directory, so there is nothing deeper that this module puts the
 /// endpoint into, and descending further would take a permission sweep into
 /// whatever a user pointed `HYPERDB_STATE_DIR` at. Symlinks are skipped rather
-/// than followed, since the target is not this directory's business.
+/// than followed, since the target is not this directory's business. On Windows
+/// the same holds for the directory itself: [`restrict_existing_dir`] replaces
+/// the DACL of the directory alone and does not rewrite descendants' ACEs.
 ///
 /// Failure is tolerated exactly as in [`restrict_existing_dir`], and for the
 /// same reason.
@@ -308,12 +326,13 @@ fn restrict_existing_unix(path: &Path, mode: u32) -> io::Result<()> {
 ///
 /// `tmp_path` receives the content and is then renamed onto `path`, preserving
 /// the existing guarantee that a concurrent reader sees either the old record
-/// or the new one, never a partial write. The mode is set on `tmp_path` *before
-/// any content is written*, so the endpoint is never on disk in a
-/// world-readable file — not even briefly.
+/// or the new one, never a partial write. The restriction is in place on
+/// `tmp_path` *before any content is written* (a `0600` mode on Unix, a
+/// protected owner-only DACL on Windows), so the endpoint is never on disk in a
+/// readable-by-others file — not even briefly.
 ///
-/// Because `rename` replaces the target's inode rather than its contents, the
-/// published file carries this mode even if `path` already existed with looser
+/// Because `rename` replaces the target rather than its contents, the published
+/// file carries this restriction even if `path` already existed with looser
 /// permissions. That is what corrects a `daemon.json` left behind by an earlier
 /// release.
 ///
@@ -397,7 +416,13 @@ fn write_owner_only_atomic_with(
     // Restricting the descriptor pins the result, and does so before any
     // content is written. On Windows the file already carries its protected
     // DACL from creation, and this confirms it.
-    restrict_open_state_file(&file, chmod)?;
+    let restricted = restrict_open_state_file(&file, chmod);
+    // The Windows check only has a handle to report on, so name the file here.
+    #[cfg(windows)]
+    let restricted = restricted.map_err(|error| {
+        io::Error::new(error.kind(), format!("{} ({})", error, tmp_path.display()))
+    });
+    restricted?;
 
     file.write_all(contents)?;
     // Close before renaming: Windows refuses to rename a file that is still

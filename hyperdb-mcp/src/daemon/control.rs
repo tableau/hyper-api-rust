@@ -686,14 +686,17 @@ pub(crate) mod platform {
         // buffer is 8-byte aligned.
         let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
 
-        // `buffer` stays alive across the call, so `sid` is valid for it.
-        sid_to_string(sid)
+        // SAFETY: `sid` points into `buffer`, which stays alive across the call,
+        // and the `TokenUser` call above filled it with a valid SID.
+        unsafe { sid_to_string(sid) }
     }
 
     /// Render `sid` as `S-1-...`.
     ///
-    /// `sid` must point at a valid SID that stays alive for the call.
-    pub(crate) fn sid_to_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
+    /// # Safety
+    /// `sid` must be non-null and point at a valid SID that stays alive and
+    /// unmodified for the duration of the call.
+    pub(crate) unsafe fn sid_to_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
         let mut text = ptr::null_mut();
         // SAFETY: the caller guarantees `sid` is a valid SID; `text` is a
         // valid out-pointer.
