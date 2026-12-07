@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** `PoolConfig` and `SyncPoolConfig` are now `#[non_exhaustive]`, so new options can be added without another breaking release. Build them with `PoolConfig::new(..)` / `SyncPoolConfig::new(..)` and the builder methods; struct-literal construction outside this crate no longer compiles.
 - **Breaking:** `Inserter::execute`, `Inserter::cancel`, `AsyncInserter::execute`, `AsyncInserter::cancel` and the mapped-inserter equivalents now take `self` by value. An inserter is single-use; reusing one after `execute`/`cancel` is a compile error instead of a silent re-send of already-committed rows or a wedged COPY session. Note that `execute` returning an incomplete-row error now discards all rows, including chunks already auto-flushed to the server (nothing is committed).
 - **BREAKING:** the `arrow` dependency moved from **59** to **60**. Arrow types
   appear in this crate's public API, so consumers must move to `arrow` 60 in
