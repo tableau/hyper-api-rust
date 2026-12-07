@@ -2344,7 +2344,7 @@ impl HyperMcpServer {
         // directly (under the same alias the engine uses) so qualified
         // SQL routes correctly. Read-only attachments are rejected by
         // resolve_db.
-        let (endpoint, workspace, target_db) = match self.with_engine(|engine| {
+        let (pool_base, target_db) = match self.with_engine(|engine| {
             let target_db =
                 self.resolve_db(engine, params.database.as_deref(), params.persist, true)?;
             let endpoint = engine.hyperd_endpoint()?;
@@ -2371,7 +2371,11 @@ impl HyperMcpServer {
                     path.to_string_lossy().to_string()
                 }
             };
-            Ok((endpoint, workspace, target_db))
+            // The login (if the shared engine needs one) rides on the config.
+            Ok((
+                engine.authenticate_pool(PoolConfig::new(endpoint, workspace)),
+                target_db,
+            ))
         }) {
             Ok(v) => v,
             Err(e) => return Self::err_content(e),
@@ -2387,7 +2391,7 @@ impl HyperMcpServer {
             .clamp(1, 16);
 
         let pool = match create_pool(
-            PoolConfig::new(endpoint, workspace)
+            pool_base
                 .create_mode(CreateMode::DoNotCreate)
                 .max_size(concurrency),
         ) {

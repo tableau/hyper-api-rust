@@ -14,32 +14,64 @@
 //!
 //! Restricting the *directory* is the main lever on `logs/`: `hyperd` is a
 //! separate process writing its own log files under its own umask, so the mode
-//! it gives a freshly rotated log is not ours to choose, and a `0700` directory
-//! settles the path to every file inside, whoever wrote it. Files already
+//! it gives a freshly rotated log is not ours to choose, and on Unix a `0700`
+//! directory settles the path to every file inside, whoever wrote it. (Windows
+//! grants the "bypass traverse checking" privilege by default, so a DACL on the
+//! directory does not by itself close the path to a file inside: there the
+//! files carry the directory's inheritable ACEs, and are swept as described
+//! below.) Files already
 //! present are tightened too, best effort — closing the directory does nothing
 //! about a descriptor or hard link taken while it was still open, which is the
 //! state an upgrade actually meets.
 //!
 //! # Platform behaviour
 //!
-//! Unix modes have no Windows equivalent, so the mode calls compile out there.
-//! Windows leans on ACL inheritance instead: the default state directory sits
-//! under `%USERPROFILE%`, whose ACL grants the owning user, `SYSTEM`, and
-//! administrators — and *not* other interactive users — and a new subdirectory
-//! inherits it.
+//! Unix modes have no Windows equivalent, so the mode calls compile out there
+//! and an explicit, *protected* DACL takes their place (the `windows` helper
+//! module in `state_perms_windows.rs`, which builds its security descriptors
+//! with the same helper as the control pipe):
 //!
-//! ACL inheritance is therefore the whole of the Windows protection, and it is
-//! positional: a state directory outside the profile does not get it. Two
-//! things can move it there, and they are not equivalent. Setting
-//! `HYPERDB_STATE_DIR` is the user's own call, so it is documented as such
-//! beside the variable in `README.md` rather than second-guessed here.
-//! Inheriting a `HOME` from an MSYS2, Cygwin or Git Bash shell is *not* a
-//! choice about this directory at all, so
+//! * a directory this module creates — the state directory, `logs/`, `engine/`,
+//!   and any missing parent — is created with `D:P(A;OICI;FA;;;<you>)(A;OICI;FA;;;SY)`
+//!   already in place, so there is no window in which it inherits anything
+//!   wider. `P` blocks inheritance from the parent, which is what makes a
+//!   `HYPERDB_STATE_DIR` on a shared or world-readable location safe, and
+//!   `OI`/`CI` make files created inside later (`hyperd`'s own logs included)
+//!   inherit the same two principals;
+//! * a file written with `write_owner_only_atomic` is created with
+//!   `D:P(A;;FA;;;<you>)(A;;FA;;;SY)` through `SECURITY_ATTRIBUTES`, before any
+//!   byte is written, and its DACL is read back and checked before the secret
+//!   goes in;
+//! * a pre-existing directory, and the regular files directly inside it, are
+//!   given the same protected DACLs, best effort, like the Unix `chmod` sweep.
+//!   An object whose DACL is already exactly that is left alone, so the steady
+//!   state costs a read. A change replaces the DACL of that one object only
+//!   (`SetFileSecurityW`); it is not pushed down onto sub-directories or the
+//!   files in them, which keep the ACEs they have.
+//!
+//! `SYSTEM` is granted because backup, indexing and anti-virus services run as
+//! it and would otherwise fail noisily; it can take ownership of any file
+//! anyway. Administrators, `Users` and `Everyone` are not granted by us.
+//!
+//! [`verify_state_dir_trusted`] on Windows fails when the directory's effective
+//! allow entries name anyone other than you, `SYSTEM`, `BUILTIN\Administrators`
+//! (tolerated like Unix `root`, and listed by a default `%USERPROFILE%` ACL, so
+//! the default location stays trusted) or `CREATOR OWNER`, when it has no DACL,
+//! when it holds an ACE kind the check does not understand, or when its owner
+//! is none of those. An elevated daemon's objects are owned by
+//! `BUILTIN\Administrators`, and that is tolerated. Clients then use local mode.
+//!
+//! Setting `HYPERDB_STATE_DIR` is the user's own call; inheriting a `HOME` from
+//! an MSYS2, Cygwin or Git Bash shell is not, so
 //! [`super::discovery::state_dir`]'s resolution prefers `%USERPROFILE%` on
 //! Windows and keeps `HOME` only as a last resort.
 
 use std::io;
 use std::path::Path;
+
+#[cfg(windows)]
+#[path = "state_perms_windows.rs"]
+mod windows;
 
 /// Directory mode for state directories: owner-only, including traversal.
 #[cfg(unix)]
@@ -60,14 +92,20 @@ const STATE_FILE_MODE: u32 = 0o600;
 /// error; a client calls it on its own, without creating or changing anything,
 /// and goes straight to local mode.
 ///
-/// A symlink to a directory is judged by its target. On Windows the default
-/// location is per-user through ACL inheritance and the pipe DACL is the
-/// boundary, so this always succeeds there.
+/// A symlink to a directory is judged by its target. On Windows the check is
+/// the DACL rule in the module docs: the directory must have a DACL, no
+/// effective allow entry may name anyone but you, `SYSTEM`, the Administrators
+/// group or `CREATOR OWNER`, no allow entry may be of an unrecognised kind, and
+/// the owner must be one of those same principals.
 ///
 /// # Errors
-/// Returns `PermissionDenied` naming the path when the directory is not owned
-/// by the current user or is writable by its group or by others, and the
-/// underlying error when it cannot be inspected.
+/// On Unix, returns `PermissionDenied` naming the path when the directory is
+/// not owned by the current user or is writable by its group or by others. On
+/// Windows, returns `PermissionDenied` naming the path when the owner is none
+/// of the permitted principals, the DACL is null, or an effective ACE grants a
+/// principal outside that set or is of an unrecognised kind. On both, returns
+/// the underlying error when the directory cannot be inspected, and
+/// `NotADirectory` when `dir` is not a directory.
 pub fn verify_state_dir_trusted(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -106,7 +144,11 @@ pub fn verify_state_dir_trusted(dir: &Path) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows::verify_dir_trusted(dir)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
         Ok(())
@@ -146,7 +188,12 @@ fn create_owner_only_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn create_owner_only_dir(dir: &Path) -> io::Result<()> {
+    windows::create_dir_all(dir)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create_owner_only_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)
 }
@@ -180,7 +227,18 @@ fn restrict_existing_dir(dir: &Path) {
             );
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if let Err(error) = windows::restrict_dir(dir) {
+            tracing::warn!(
+                path = %dir.display(),
+                %error,
+                "could not restrict the daemon state directory to the current user; \
+                 its existing access list is left in place"
+            );
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
     }
@@ -200,12 +258,14 @@ fn restrict_existing_dir(dir: &Path) {
 /// the state directory, so there is nothing deeper that this module puts the
 /// endpoint into, and descending further would take a permission sweep into
 /// whatever a user pointed `HYPERDB_STATE_DIR` at. Symlinks are skipped rather
-/// than followed, since the target is not this directory's business.
+/// than followed, since the target is not this directory's business. On Windows
+/// the same holds for the directory itself: [`restrict_existing_dir`] replaces
+/// the DACL of the directory alone and does not rewrite descendants' ACEs.
 ///
 /// Failure is tolerated exactly as in [`restrict_existing_dir`], and for the
 /// same reason.
 fn restrict_existing_files(dir: &Path) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -226,7 +286,11 @@ fn restrict_existing_files(dir: &Path) {
                 continue;
             }
             let path = entry.path();
-            if let Err(error) = restrict_existing_unix(&path, STATE_FILE_MODE) {
+            #[cfg(unix)]
+            let restricted = restrict_existing_unix(&path, STATE_FILE_MODE);
+            #[cfg(windows)]
+            let restricted = windows::restrict_file(&path);
+            if let Err(error) = restricted {
                 tracing::warn!(
                     path = %path.display(),
                     %error,
@@ -236,7 +300,7 @@ fn restrict_existing_files(dir: &Path) {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
     }
@@ -262,12 +326,13 @@ fn restrict_existing_unix(path: &Path, mode: u32) -> io::Result<()> {
 ///
 /// `tmp_path` receives the content and is then renamed onto `path`, preserving
 /// the existing guarantee that a concurrent reader sees either the old record
-/// or the new one, never a partial write. The mode is set on `tmp_path` *before
-/// any content is written*, so the endpoint is never on disk in a
-/// world-readable file — not even briefly.
+/// or the new one, never a partial write. The restriction is in place on
+/// `tmp_path` *before any content is written* (a `0600` mode on Unix, a
+/// protected owner-only DACL on Windows), so the endpoint is never on disk in a
+/// readable-by-others file — not even briefly.
 ///
-/// Because `rename` replaces the target's inode rather than its contents, the
-/// published file carries this mode even if `path` already existed with looser
+/// Because `rename` replaces the target rather than its contents, the published
+/// file carries this restriction even if `path` already existed with looser
 /// permissions. That is what corrects a `daemon.json` left behind by an earlier
 /// release.
 ///
@@ -305,10 +370,18 @@ fn chmod_descriptor(file: &std::fs::File, mode: u32) -> io::Result<()> {
     file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
+/// On Windows the file was created with its protected DACL; confirm what is on
+/// disk is trusted before any secret is written into it. `_mode` has no meaning
+/// there.
+#[cfg(windows)]
+fn chmod_descriptor(file: &std::fs::File, _mode: u32) -> io::Result<()> {
+    windows::verify_file_trusted(file)
+}
+
 // `allow` rather than `expect`: this is the only configuration in which the
 // lint fires, and it is not one the Unix development host can compile, so an
 // unfulfilled expectation could not be caught here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[allow(
     clippy::unnecessary_wraps,
     reason = "the signature is fixed by `ChmodFn`, whose Unix implementation can fail; there \
@@ -336,6 +409,37 @@ fn write_owner_only_atomic_with(
         Err(error) => return Err(error),
     }
 
+    let mut file = open_new_state_file(tmp_path)?;
+
+    // `OpenOptions::mode` is a request, not a guarantee: the process umask
+    // clears bits from it, and a filesystem that stores no modes ignores it.
+    // Restricting the descriptor pins the result, and does so before any
+    // content is written. On Windows the file already carries its protected
+    // DACL from creation, and this confirms it.
+    let restricted = restrict_open_state_file(&file, chmod);
+    // The Windows check only has a handle to report on, so name the file here.
+    #[cfg(windows)]
+    let restricted = restricted.map_err(|error| {
+        io::Error::new(error.kind(), format!("{} ({})", error, tmp_path.display()))
+    });
+    restricted?;
+
+    file.write_all(contents)?;
+    // Close before renaming: Windows refuses to rename a file that is still
+    // open for writing.
+    drop(file);
+
+    std::fs::rename(tmp_path, path)
+}
+
+/// Create `tmp_path` exclusively, owner-only from the first instant.
+#[cfg(windows)]
+fn open_new_state_file(tmp_path: &Path) -> io::Result<std::fs::File> {
+    windows::create_new_file(tmp_path)
+}
+
+#[cfg(not(windows))]
+fn open_new_state_file(tmp_path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     // `create_new` is `O_CREAT | O_EXCL`, which fails on an existing entry of
     // this name rather than opening it — a symlink included, since `O_EXCL`
@@ -350,20 +454,7 @@ fn write_owner_only_atomic_with(
         options.mode(STATE_FILE_MODE).custom_flags(libc::O_NOFOLLOW);
     }
 
-    let mut file = options.open(tmp_path)?;
-
-    // `OpenOptions::mode` is a request, not a guarantee: the process umask
-    // clears bits from it, and a filesystem that stores no modes ignores it.
-    // Restricting the descriptor pins the result, and does so before any
-    // content is written.
-    restrict_open_state_file(&file, chmod)?;
-
-    file.write_all(contents)?;
-    // Close before renaming: Windows refuses to rename a file that is still
-    // open for writing.
-    drop(file);
-
-    std::fs::rename(tmp_path, path)
+    options.open(tmp_path)
 }
 
 /// Restrict an open state file to [`STATE_FILE_MODE`], distinguishing "the

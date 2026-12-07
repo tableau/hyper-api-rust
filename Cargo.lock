@@ -1963,10 +1963,12 @@ dependencies = [
  "clap",
  "csv",
  "dirs 7.0.0",
+ "hmac",
  "hyperdb-api",
  "libc",
  "notify",
  "parquet",
+ "pbkdf2",
  "plotters",
  "rand 0.10.3",
  "rmcp",
@@ -1974,6 +1976,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "sqlformat",
  "tempfile",
  "thiserror 2.0.21",
@@ -1983,6 +1986,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

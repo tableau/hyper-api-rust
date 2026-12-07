@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Strict SCRAM-SHA-256 mode:** `ConnectionBuilder::require_scram_sha256`,
+  `AsyncConnectionBuilder::require_scram_sha256`, and the matching
+  `PoolConfig` / `SyncPoolConfig` field and builder method. When on, the
+  connection fails with `Error::Authentication` if no password is set (before
+  connecting), if the server asks for cleartext or MD5 password
+  authentication (nothing is sent in reply), or if the server accepts the
+  connection without a verified SCRAM server signature. A gRPC endpoint is
+  rejected with `Error::FeatureNotSupported`. Off by default; behaviour with
+  the flag off is unchanged.
+
 - **`AsyncConnection::copy_in_hyperbinary`** streams a pre-encoded
   `HyperBinary` buffer (for example from `InsertChunk`) into a table with
   `COPY ... FROM STDIN`, slicing it under `hyperd`'s COPY packet cap, and
@@ -124,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `ConnectionBuilder` and `AsyncConnectionBuilder` no longer print the password in their `Debug` output; it is shown as `<redacted>`, as `PoolConfig` already did.
 - `AsyncInserter` now writes each auto-flushed chunk to the socket (as the sync `Inserter` does) instead of only appending it to the connection's write buffer. Previously the entire COPY payload accumulated in client memory until `execute()`, and server-side rejections surfaced only there. Its docs no longer claim parity with `Inserter`: `add_row`, `add_optional`, `add_geography` and `add_data128` are sync-only.
 - `ConnectionBuilder` and `AsyncConnectionBuilder` now send `application_name` on Unix-socket and named-pipe connections too (it was applied to TCP only). The docs now state which settings each transport honors: `login_timeout` is TCP-only, and gRPC ignores `user`, `password` and `application_name`.
 - `Connection::copy_database` and `AsyncConnection::copy_database` now emit `CREATE DATABASE <dst> FROM <src>`; the `COPY DATABASE ... TO ...` they sent before is not Hyper grammar and always failed. The source must not be attached read-write. `close()` on a gRPC connection that has a database no longer tries `DETACH DATABASE` (rejected as read-only), so it no longer returns a spurious error.

@@ -21,9 +21,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the licenses of the Rust crates linked into the `hyperdb-mcp` binary. It is
   generated at publish time with `cargo-about` (`about.toml`, `about.hbs`), and
   a CI job fails if a dependency uses a license outside the accepted list.
+- **`daemon::engine_auth`** (`EngineAuth`, `EngineCredentials`,
+  `EnginePassword`, `ENGINE_USER`, `scram_verifier`, `EngineAuthError`), the
+  shared engine's generated password and startup self-check, and a
+  `rejected_clients` object (`count`, `hint`) in the daemon's `STATUS`, present
+  once a client has been refused.
 
 ### Changed
 
+- **The shared engine's password and the SCRAM verifier intermediates are
+  zeroized.** `EnginePassword` wipes its buffer on drop (clones included), and
+  the raw random bytes, salted password, client key, stored key and server key
+  derived in `scram_verifier` are held in `Zeroizing` buffers, so they no longer
+  linger in freed memory.
+
+- **The shared daemon's `hyperd` now listens on loopback TCP behind a generated
+  password instead of an IPC socket.** Each daemon draws a 32-byte password,
+  installs a SCRAM-SHA-256 verifier for `tableau_internal_user` through an
+  owner-only `engine/hyperd-auth.json` in the state directory (read by `hyperd`
+  with `--strict-settings-mode`, so a misspelt setting fails startup), and
+  refuses to publish itself unless a password-less connection is rejected and
+  its own password works. The password lives only in the owner-only
+  `daemon.json` (`engine_user`, `engine_password`), survives a supervisor
+  restart of `hyperd`, and is never in `STATUS`, `doctor` output, logs or the
+  `hyperd` command line. Clients connect with it using strict SCRAM-SHA-256,
+  including the `watch_directory` and `load_files` pools. A TCP engine record
+  without a password is treated as unusable. There is no gRPC or IPC listener.
+  **Mixed versions:** upgrade every hyperdb-mcp client together. A newer client
+  talking to an older daemon (IPC engine, no password) works as before. An
+  older client talking to this daemon rejects the TCP endpoint as not
+  IPC-shaped (`is_valid_hyperd_endpoint`), logs `daemon hyperd endpoint is not a daemon-owned IPC channel; not trusting it`
+  and silently falls back to local mode (a private `hyperd`); it never reaches
+  the shared engine. `rejected_clients` mainly counts a bare `STOP` /
+  `REPORT_HYPERD_ERROR` from an old CLI, or from a caller holding a stale
+  token; its `hint` names both causes.
+  On Windows the state directory, `logs/`, `engine/`, `daemon.json` and
+  `hyperd-auth.json` now get an explicit protected owner-only DACL (current
+  user and `SYSTEM`, inheritance from the parent blocked, inheritable to
+  later-created files), set at creation. `verify_state_dir_trusted` rejects a
+  state directory whose ACL admits anyone besides you, `SYSTEM` or
+  Administrators, so clients fall back to local mode.
 - **The daemon now requires a per-daemon control token on `STOP` and
   `REPORT_HYPERD_ERROR`.** Each daemon start draws 32 random bytes from the OS
   RNG and publishes them hex-encoded as `control_token` in the owner-only

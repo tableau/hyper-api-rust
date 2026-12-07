@@ -86,6 +86,9 @@
 //! - **TLS** ([`PoolConfig::tls`] / [`SyncPoolConfig::tls`]) applies to every
 //!   connection the pool opens, with the semantics of
 //!   [`ConnectionBuilder::tls`].
+//! - **Strict SCRAM** ([`PoolConfig::require_scram_sha256`] /
+//!   [`SyncPoolConfig::require_scram_sha256`]) applies to every connection the
+//!   pool opens, with the semantics of [`ConnectionBuilder::require_scram_sha256`].
 //!
 //! # Lifecycle hooks (async pool only)
 //!
@@ -245,6 +248,9 @@ pub struct PoolConfig {
     pub password: Option<String>,
     /// TLS for every connection the pool opens (see [`tls`](Self::tls)).
     pub tls: TlsConfig,
+    /// Require strict SCRAM-SHA-256 authentication on every connection the
+    /// pool opens (see [`require_scram_sha256`](Self::require_scram_sha256)).
+    pub require_scram_sha256: bool,
     /// Maximum number of connections in the pool
     pub max_size: usize,
     /// If `false`, skip the per-checkout health probe. Retained for backwards
@@ -288,6 +294,7 @@ impl std::fmt::Debug for PoolConfig {
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("tls", &self.tls)
+            .field("require_scram_sha256", &self.require_scram_sha256)
             .field("max_size", &self.max_size)
             .field("health_check", &self.health_check)
             .field("recycle", &self.recycle)
@@ -323,6 +330,7 @@ impl PoolConfig {
             user: None,
             password: None,
             tls: TlsConfig::default(),
+            require_scram_sha256: false,
             max_size: 16,
             health_check: true,
             recycle: RecycleStrategy::SelectOne,
@@ -361,6 +369,17 @@ impl PoolConfig {
     #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
+        self
+    }
+
+    /// Requires SCRAM-SHA-256 authentication on every connection the pool
+    /// opens; the default is `false`.
+    ///
+    /// Same semantics as [`AsyncConnectionBuilder::require_scram_sha256`]. A violation
+    /// surfaces from the pool's `get`, since connections open lazily.
+    #[must_use]
+    pub fn require_scram_sha256(mut self, require: bool) -> Self {
+        self.require_scram_sha256 = require;
         self
     }
 
@@ -512,7 +531,8 @@ impl ConnectionManager {
         let mut builder = AsyncConnectionBuilder::new(&self.config.endpoint)
             .database(&self.config.database)
             .create_mode(mode)
-            .tls(self.config.tls.clone());
+            .tls(self.config.tls.clone())
+            .require_scram_sha256(self.config.require_scram_sha256);
         if let (Some(user), Some(password)) = (&self.config.user, &self.config.password) {
             builder = builder.user(user).password(password);
         }
@@ -808,6 +828,9 @@ pub struct SyncPoolConfig {
     pub password: Option<String>,
     /// TLS for every connection the pool opens (see [`tls`](Self::tls)).
     pub tls: TlsConfig,
+    /// Require strict SCRAM-SHA-256 authentication on every connection the
+    /// pool opens (see [`require_scram_sha256`](Self::require_scram_sha256)).
+    pub require_scram_sha256: bool,
     /// Maximum number of connections in the pool.
     pub max_size: usize,
     /// Per-checkout recycle strategy. Defaults to [`SyncRecycleStrategy::SelectOne`].
@@ -833,6 +856,7 @@ impl std::fmt::Debug for SyncPoolConfig {
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("tls", &self.tls)
+            .field("require_scram_sha256", &self.require_scram_sha256)
             .field("max_size", &self.max_size)
             .field("recycle", &self.recycle)
             .field("wait_timeout", &self.wait_timeout)
@@ -853,6 +877,7 @@ impl SyncPoolConfig {
             user: None,
             password: None,
             tls: TlsConfig::default(),
+            require_scram_sha256: false,
             max_size: 16,
             recycle: SyncRecycleStrategy::SelectOne,
             wait_timeout: None,
@@ -886,6 +911,17 @@ impl SyncPoolConfig {
     #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
+        self
+    }
+
+    /// Requires SCRAM-SHA-256 authentication on every connection the pool
+    /// opens; the default is `false`.
+    ///
+    /// Same semantics as [`ConnectionBuilder::require_scram_sha256`]. A violation
+    /// surfaces from the pool's `get`, since connections open lazily.
+    #[must_use]
+    pub fn require_scram_sha256(mut self, require: bool) -> Self {
+        self.require_scram_sha256 = require;
         self
     }
 
@@ -990,7 +1026,8 @@ impl SyncPoolInner {
         let mut builder = ConnectionBuilder::new(&self.config.endpoint)
             .database(&self.config.database)
             .create_mode(mode)
-            .tls(self.config.tls.clone());
+            .tls(self.config.tls.clone())
+            .require_scram_sha256(self.config.require_scram_sha256);
         if let (Some(user), Some(password)) = (&self.config.user, &self.config.password) {
             builder = builder.user(user).password(password);
         }

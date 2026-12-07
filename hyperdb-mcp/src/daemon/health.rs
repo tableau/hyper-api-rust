@@ -38,7 +38,7 @@
 //! connection threads.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -119,6 +119,9 @@ pub struct DaemonState {
     /// Capability a client must present on `STOP` and `REPORT_HYPERD_ERROR`.
     /// Drawn once per state; the daemon publishes it in `daemon.json`.
     control_token: ControlToken,
+    /// `STOP` / `REPORT_HYPERD_ERROR` commands refused for a missing or wrong
+    /// token since the daemon started; `STATUS` reports it.
+    rejected_clients: AtomicU64,
 }
 
 impl DaemonState {
@@ -148,7 +151,13 @@ impl DaemonState {
             listener_registered: AtomicBool::new(false),
             shutdown_notify: tokio::sync::Notify::new(),
             control_token,
+            rejected_clients: AtomicU64::new(0),
         }
+    }
+
+    /// How many control commands were refused for a missing or wrong token.
+    pub fn rejected_clients(&self) -> u64 {
+        self.rejected_clients.load(Ordering::Relaxed)
     }
 
     /// The token this daemon requires on its mutating commands.
@@ -398,15 +407,21 @@ impl Drop for ListenerRegistration<'_> {
     }
 }
 
-fn status_json(info: &Mutex<DaemonInfo>) -> String {
+/// The `STATUS` line. `rejected` is the count of control commands refused for
+/// a missing or wrong token; `STATUS` reports it (naming the upgrade) only once
+/// it is nonzero, so a daemon nobody was refused by serves what it always did.
+/// Never carries the control token or the engine login.
+fn status_json(info: &Mutex<DaemonInfo>, rejected: u64) -> String {
     let snapshot = info.lock().expect("DaemonInfo mutex poisoned").clone();
-    match DaemonRecord::with_current_identity(&snapshot) {
-        Ok(record) => serde_json::to_string(&record).unwrap_or_default(),
+    let rejected = discovery::RejectedClients::new(rejected);
+    let record = match DaemonRecord::with_current_identity(&snapshot) {
+        Ok(record) => record,
         Err(error) => {
             warn!(%error, "could not collect daemon executable identity for STATUS");
-            serde_json::to_string(&DaemonRecord::without_identity(&snapshot)).unwrap_or_default()
+            DaemonRecord::without_identity(&snapshot)
         }
-    }
+    };
+    serde_json::to_string(&record.with_rejected_clients(rejected)).unwrap_or_default()
 }
 
 fn handle_client(mut stream: ControlStream, state: &DaemonState, info: &Mutex<DaemonInfo>) {
@@ -437,6 +452,7 @@ fn handle_client(mut stream: ControlStream, state: &DaemonState, info: &Mutex<Da
                     || presented.is_some_and(|token| state.control_token.matches(token));
                 let response = match cmd {
                     "STOP" | "REPORT_HYPERD_ERROR" if !authorized() => {
+                        state.rejected_clients.fetch_add(1, Ordering::Relaxed);
                         warn!(
                             command = cmd,
                             "rejected a health command without a valid control token; the \
@@ -455,7 +471,7 @@ fn handle_client(mut stream: ControlStream, state: &DaemonState, info: &Mutex<Da
                         state.request_shutdown();
                         "STOPPING\n".to_string()
                     }
-                    "STATUS" => format!("{}\n", status_json(info)),
+                    "STATUS" => format!("{}\n", status_json(info, state.rejected_clients())),
                     "REPORT_HYPERD_ERROR" => {
                         state.request_restart();
                         "OK\n".to_string()
@@ -842,7 +858,7 @@ mod tests {
         let initial_expected = expected_status(&info.lock().unwrap());
         let mut failures = Vec::new();
 
-        match catch_unwind(AssertUnwindSafe(|| status_json(info.as_ref()))) {
+        match catch_unwind(AssertUnwindSafe(|| status_json(info.as_ref(), 0))) {
             Ok(response) => check_status_json(
                 "private STATUS serializer",
                 &response,

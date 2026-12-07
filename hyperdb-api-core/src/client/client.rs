@@ -182,6 +182,7 @@ impl Client {
     /// # }
     /// ```
     pub fn connect(config: &Config) -> Result<Self> {
+        config.check_strict_scram()?;
         // Log connection parameters (password is intentionally omitted for security)
         info!(
             target: "hyperdb_api",
@@ -253,7 +254,11 @@ impl Client {
         // Perform startup with authentication
         let params = config.startup_params();
         let params_ref: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, *v)).collect();
-        connection.startup(&params_ref, config.password())?;
+        connection.startup_with_options(
+            &params_ref,
+            config.password(),
+            config.require_scram_sha256(),
+        )?;
 
         let process_id = connection.process_id();
         let secret_key = connection.secret_key();
@@ -305,6 +310,7 @@ impl Client {
         use std::path::Path;
 
         tls::reject_on_ipc(config.tls())?;
+        config.check_strict_scram()?;
         let path = socket_path.as_ref();
         info!(
             target: "hyperdb_api",
@@ -333,7 +339,11 @@ impl Client {
         // Perform startup with authentication
         let params = config.startup_params();
         let params_ref: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, *v)).collect();
-        connection.startup(&params_ref, config.password())?;
+        connection.startup_with_options(
+            &params_ref,
+            config.password(),
+            config.require_scram_sha256(),
+        )?;
 
         let process_id = connection.process_id();
         let secret_key = connection.secret_key();
@@ -375,6 +385,7 @@ impl Client {
         use std::time::Instant;
 
         tls::reject_on_ipc(config.tls())?;
+        config.check_strict_scram()?;
 
         info!(
             target: "hyperdb_api",
@@ -437,7 +448,11 @@ impl Client {
         // Perform startup with authentication
         let params = config.startup_params();
         let params_ref: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, *v)).collect();
-        connection.startup(&params_ref, config.password())?;
+        connection.startup_with_options(
+            &params_ref,
+            config.password(),
+            config.require_scram_sha256(),
+        )?;
 
         let process_id = connection.process_id();
         let secret_key = connection.secret_key();

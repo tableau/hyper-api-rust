@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Strict SCRAM-SHA-256 mode:** `Config::with_require_scram_sha256` and
+  `Config::require_scram_sha256`, plus `Connection::startup_with_options` and
+  `AsyncConnection::startup_with_options` (the raw-connection handshake with a
+  `require_scram_sha256` argument; `startup` is unchanged and delegates with
+  `false`). When on, `Client::connect*` / `AsyncClient::connect*` fail before
+  connecting if no password is set, reject cleartext and MD5 password requests
+  without sending anything, and reject `AuthenticationOk` (and `ReadyForQuery`)
+  unless `scram_verify_server` already verified a SASL final message on that
+  connection. Errors name the method requested and never include the password.
 - `Client::try_exec`, a non-blocking `exec` that returns `None` when the connection is busy (for destructors).
 - `drain_to_ready()` on `QueryStream`, `PreparedQueryStream`, `AsyncQueryStream` and `AsyncPreparedQueryStream`, which consumes the rest of a result through `ReadyForQuery` so single-row callers can leave the connection in sync.
 - **`client::tls`: TLS for TCP connections**, negotiated with PostgreSQL's
@@ -62,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The SCRAM-SHA-256 client now rejects a server-sent iteration count of `0` or above 100,000 with an authentication error before running PBKDF2, so a malicious server cannot make the client burn CPU.
+- `Config` no longer prints the password in its `Debug` output; it is shown as `<redacted>`.
 - `SqlParam` for `i16`/`i32`/`i64`/`f32`/`f64` (and so `params!`) now encodes big-endian, matching the PostgreSQL binary format code that `execute` binds every parameter with. Previously it encoded little-endian, so `prepare_typed(..)` + `params![42_i32]` silently sent a byte-swapped value (`42_i16` arrived as `10752`). Callers that hand-built little-endian parameter bytes must switch to big-endian or use `SqlParam::encode`.
 - A dropped `CopyInWriter` now cancels the COPY (`CopyFail`) instead of leaving the connection mid-COPY; `finish_copy`/`cancel_copy` are bounded by `POST_ERROR_DRAIN_CAP`, check connection health first, and mark the connection desynchronized on write/flush/read failure. The async COPY writer drop now warns when it cannot clean up.
 - Dropping a sync `QueryStream` / `PreparedQueryStream` that still has a multi-chunk backlog no longer desynchronizes the connection: the post-cancel drain charges `DataRow`s against a separate ceiling (about 4.2 million rows) instead of the small message budget. The ceiling keeps a lost or ignored cancel from becoming an unbounded read inside a destructor; past it the connection is marked desynchronized.

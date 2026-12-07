@@ -900,7 +900,7 @@ mod tests {
             // Like a real daemon, publish the control token with the record:
             // the takeover's STOP is only honored if it reads and sends it.
             let state = Arc::new(DaemonState::new(endpoint));
-            discovery::write_enriched_discovery_file_in(dir, &info, state.control_token())
+            discovery::write_enriched_discovery_file_in(dir, &info, state.control_token(), None)
                 .expect("write record");
             let quit = Arc::new(AtomicBool::new(false));
             let listener_state = Arc::clone(&state);
@@ -990,7 +990,7 @@ mod tests {
         let _old = FakeOldDaemon::start(dir.path(), None);
         let info = discovery::discover_in(dir.path()).expect("fake daemon is discoverable");
         let stale = discovery::ControlToken::generate().expect("token");
-        discovery::write_enriched_discovery_file_in(dir.path(), &info, &stale)
+        discovery::write_enriched_discovery_file_in(dir.path(), &info, &stale, None)
             .expect("overwrite record with a stale token");
         let calls = Cell::new(0);
         let started = Instant::now();

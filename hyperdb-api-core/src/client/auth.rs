@@ -118,6 +118,11 @@ pub struct AuthState {
     server_key: Option<Zeroizing<Vec<u8>>>,
 }
 
+/// Largest PBKDF2 iteration count the client accepts from a server. `PostgreSQL`
+/// defaults to 4096 and `hyperd` uses the same; this bounds the CPU a malicious
+/// server can make the client spend before authenticating.
+const MAX_SCRAM_ITERATIONS: u32 = 100_000;
+
 /// Generates the client-first message for SCRAM-SHA-256.
 ///
 /// Returns the auth state and the client-first message to send.
@@ -162,6 +167,7 @@ pub fn scram_client_first(password: &str) -> Result<(AuthState, Vec<u8>)> {
 /// # Errors
 ///
 /// Returns [`Error`] (auth) when:
+/// - The iteration count is `0` or above 100,000.
 /// - `server_first` is not valid UTF-8.
 /// - The iteration count (`i=`), nonce (`r=`), or salt (`s=`) field is
 ///   missing or cannot be parsed.
@@ -199,6 +205,13 @@ pub fn scram_client_final(
         salt_b64.ok_or_else(|| Error::authentication("missing salt in server-first message"))?;
     let iterations = iterations
         .ok_or_else(|| Error::authentication("missing iterations in server-first message"))?;
+
+    // An untrusted server picks the PBKDF2 cost; bound it before spending the CPU.
+    if iterations == 0 || iterations > MAX_SCRAM_ITERATIONS {
+        return Err(Error::authentication(
+            "SCRAM iteration count in server-first message is out of range",
+        ));
+    }
 
     // Verify server nonce starts with client nonce.
     // Use a constant-time comparison to avoid leaking the client nonce prefix
@@ -383,6 +396,31 @@ mod tests {
     #[test]
     fn test_hex_encode() {
         assert_eq!(hex_encode(&[0x00, 0xff, 0x12, 0xab]), "00ff12ab");
+    }
+
+    fn server_first_with_iterations(state: &AuthState, iterations: u32) -> Vec<u8> {
+        format!(
+            "r={}srv,s=MDEyMzQ1Njc4OWFiY2RlZg==,i={iterations}",
+            state.client_nonce
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn scram_iteration_count_is_bounded() {
+        for (iterations, accepted) in [
+            (1, true),
+            (4096, true),
+            (MAX_SCRAM_ITERATIONS, true),
+            (MAX_SCRAM_ITERATIONS + 1, false),
+            (u32::MAX, false),
+            (0, false),
+        ] {
+            let (state, _) = scram_client_first("pw").unwrap();
+            let server_first = server_first_with_iterations(&state, iterations);
+            let result = scram_client_final(state, &server_first);
+            assert_eq!(result.is_ok(), accepted, "iterations={iterations}");
+        }
     }
 
     #[test]

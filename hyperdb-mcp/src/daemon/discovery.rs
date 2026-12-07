@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::control::HealthEndpoint;
+use super::engine_auth::{EngineCredentials, EnginePassword};
 
 const MAX_DISCOVERY_FILE_BYTES: usize = 64 * 1024;
 
@@ -117,6 +118,33 @@ fn is_legacy_protocol(version: &u32) -> bool {
     *version == 0
 }
 
+/// Control commands the daemon refused for lack of a valid [`ControlToken`],
+/// as `STATUS` reports them. A client is rejected when it is older than the
+/// daemon (it sends the bare command), read a stale `daemon.json`, or has no
+/// token at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RejectedClients {
+    /// How many commands were refused since the daemon started.
+    pub(crate) count: u64,
+    /// What to do about it.
+    pub(crate) hint: String,
+}
+
+impl RejectedClients {
+    /// The report for `count` refused commands; `None` when there were none, so
+    /// a daemon nobody was refused by serves the same `STATUS` as before.
+    pub(crate) fn new(count: u64) -> Option<Self> {
+        (count > 0).then(|| Self {
+            count,
+            hint:
+                "a client sent STOP or REPORT_HYPERD_ERROR without this daemon's current control \
+                   token: either it is an older hyperdb-mcp (upgrade every client together) or it \
+                   read a stale or missing token from daemon.json (restart that client)"
+                    .to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DaemonRecord {
     #[serde(flatten)]
@@ -131,6 +159,19 @@ pub(crate) struct DaemonRecord {
     /// output and from records written by an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_token: Option<ControlToken>,
+    /// The shared engine's user, for clients to connect as. Written to
+    /// `daemon.json` only; absent from `STATUS`, and from records of a daemon
+    /// whose engine listens on IPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_user: Option<String>,
+    /// The shared engine's password. Same rules as `engine_user`, and never
+    /// printed: [`EnginePassword`]'s `Debug` is redacted, and no `STATUS`,
+    /// doctor or log path reads this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine_password: Option<EnginePassword>,
+    /// Refused control commands; present in `STATUS` only once there were any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejected_clients: Option<RejectedClients>,
 }
 
 impl DaemonRecord {
@@ -146,6 +187,9 @@ impl DaemonRecord {
             }),
             protocol_version: DAEMON_PROTOCOL_VERSION,
             control_token: None,
+            engine_user: None,
+            engine_password: None,
+            rejected_clients: None,
         })
     }
 
@@ -157,7 +201,16 @@ impl DaemonRecord {
             identity: None,
             protocol_version: DAEMON_PROTOCOL_VERSION,
             control_token: None,
+            engine_user: None,
+            engine_password: None,
+            rejected_clients: None,
         }
+    }
+
+    /// This record with the refused-command report `STATUS` serves.
+    pub(super) fn with_rejected_clients(mut self, rejected: Option<RejectedClients>) -> Self {
+        self.rejected_clients = rejected;
+        self
     }
 
     #[cfg(test)]
@@ -246,7 +299,7 @@ pub(crate) enum RawDiscoveryRead {
     },
     Parsed {
         path: crate::diagnostics::ReportedPath,
-        record: DaemonRecord,
+        record: Box<DaemonRecord>,
     },
 }
 
@@ -410,13 +463,21 @@ pub fn write_discovery_file_in(dir: &Path, info: &DaemonInfo) -> io::Result<()> 
 /// Write the record with this process's identity, into `dir`. The daemon
 /// passes the state directory it already holds rather than re-reading the
 /// environment.
+///
+/// `engine` is the shared engine's login when its listener is TCP; `None`
+/// leaves the record the shape an older (IPC) daemon wrote.
 pub(super) fn write_enriched_discovery_file_in(
     dir: &Path,
     info: &DaemonInfo,
     control_token: &ControlToken,
+    engine: Option<&EngineCredentials>,
 ) -> io::Result<()> {
     let mut record = DaemonRecord::with_current_identity(info)?;
     record.control_token = Some(control_token.clone());
+    if let Some(engine) = engine {
+        record.engine_user = Some(engine.user.clone());
+        record.engine_password = Some(engine.password.clone());
+    }
     write_discovery_record(dir, &record)
 }
 
@@ -547,6 +608,29 @@ pub fn control_token_in(dir: &Path, health: &HealthEndpoint) -> Option<ControlTo
     }
 }
 
+/// The shared engine's login from the record of the daemon serving `health`,
+/// or `None` when the record carries none (an older daemon with an IPC engine)
+/// or is not the one `health` names. Like [`control_token_in`], the record is
+/// only believed if it names `health` as its endpoint, so the password is never
+/// sent to an engine it was not issued for.
+#[must_use]
+pub(crate) fn engine_credentials_in(
+    dir: &Path,
+    health: &HealthEndpoint,
+) -> Option<EngineCredentials> {
+    match read_discovery_file_raw(&dir.join("daemon.json")) {
+        RawDiscoveryRead::Parsed { record, .. }
+            if same_endpoint(&record.info().health_endpoint, health.as_str()) =>
+        {
+            Some(EngineCredentials {
+                user: record.engine_user?,
+                password: record.engine_password?,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Delete a daemon record that a dead daemon left behind.
 ///
 /// The caller must hold the [`DaemonLock`](super::lock::DaemonLock) for
@@ -632,9 +716,10 @@ fn is_daemon_alive(endpoint: &HealthEndpoint) -> bool {
 ///
 /// On Windows the user profile is consulted first. MSYS2, Cygwin and Git Bash
 /// commonly set `HOME` to a path of their own outside `%USERPROFILE%`, and
-/// preferring it would put the state directory outside the profile — losing the
-/// inherited ACL that is the whole of the Windows protection for these files
-/// (see [`super::state_perms`]) without the user having asked for it. `HOME`
+/// preferring it would put the state directory outside the profile, somewhere
+/// its ACL may be wider than the user expects, without the user having asked
+/// for it. (The daemon applies an explicit protected DACL regardless, see
+/// [`super::state_perms`]; the profile just keeps the location predictable.) `HOME`
 /// stays as a last resort there, so a machine that resolved before still
 /// resolves. This is also the order the documentation above already described,
 /// and it matches `crate::paths::persistent_home_dir`.
@@ -650,8 +735,11 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Whether `endpoint` is a shape the daemon's own `hyperd` could have been
-/// published at: a local IPC channel, never TCP.
+/// Whether `endpoint` is the shape of the IPC channel an *older* daemon's
+/// `hyperd` was published at. A current daemon's engine is loopback TCP
+/// ([`is_loopback_tcp_endpoint`]) and is judged by [`trusted_hyperd_endpoint`];
+/// this function stays IPC-only, which is also what makes an older client
+/// refuse a TCP engine (design D7a).
 ///
 /// - Unix: the socket `<state_dir>/sockets/<name>` the daemon creates (the
 ///   directory is made owner-only by `build_params`), written without `..`
@@ -689,22 +777,50 @@ fn is_local_pipe_endpoint(endpoint: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(['\\', '/']))
 }
 
-/// The `hyperd` endpoint a client may connect to, or `None` to fall back to
-/// local mode.
+/// A shared-engine endpoint a client has decided to trust, with the login it
+/// needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrustedEngine {
+    /// Where to connect: `127.0.0.1:<port>`, or (an older daemon) its IPC path.
+    pub(crate) endpoint: String,
+    /// The login for a TCP engine; `None` for an older daemon's IPC engine,
+    /// which has no password and is connected to as before.
+    pub(crate) credentials: Option<EngineCredentials>,
+}
+
+/// Whether `endpoint` is exactly `127.0.0.1:<port>`: the only TCP shape the
+/// daemon publishes. Anything else (another host, `localhost`, no port) is not
+/// believed, so a forged record cannot aim a client's password elsewhere.
+#[must_use]
+pub(crate) fn is_loopback_tcp_endpoint(endpoint: &str) -> bool {
+    endpoint
+        .strip_prefix("127.0.0.1:")
+        .and_then(|port| port.parse::<u16>().ok())
+        .is_some_and(|port| port != 0)
+}
+
+/// The `hyperd` endpoint a client may connect to, with its login, or `None` to
+/// fall back to local mode.
 ///
 /// `daemon.json` is only a locator, so its `hyperd_endpoint` is not trusted on
 /// its own. The daemon is asked for `STATUS` over its health endpoint (which
 /// [`discover_in`] already proved is the one this state directory implies);
-/// the endpoint it reports must equal the record's and must have the shape of
-/// a daemon-owned IPC channel ([`is_valid_hyperd_endpoint`]). A mismatch
-/// means a forged record, or a restart in progress, and local mode is the safe
-/// answer either way.
+/// the endpoint it reports must equal the record's and have one of two shapes:
+///
+/// - `127.0.0.1:<port>`, a current daemon's TCP engine. It is usable only with
+///   the record's `engine_user` and `engine_password`; a TCP record without
+///   them is **unusable**, never a reason to connect without a password.
+/// - a daemon-owned IPC channel ([`is_valid_hyperd_endpoint`]), an older
+///   daemon's engine, which has no password and works as it always did.
+///
+/// A mismatch means a forged record, or a restart in progress, and local mode
+/// is the safe answer either way.
 #[must_use]
 pub(crate) fn trusted_hyperd_endpoint(
     info: &DaemonInfo,
     health: &HealthEndpoint,
     state_dir: &Path,
-) -> Option<String> {
+) -> Option<TrustedEngine> {
     let reply = super::health::send_command(health, "STATUS").ok()?;
     let status: serde_json::Value = serde_json::from_str(reply.trim()).ok()?;
     let reported = status.get("hyperd_endpoint")?.as_str()?;
@@ -714,11 +830,30 @@ pub(crate) fn trusted_hyperd_endpoint(
         );
         return None;
     }
-    if !is_valid_hyperd_endpoint(reported, state_dir) {
-        tracing::warn!("daemon hyperd endpoint is not a daemon-owned IPC channel; not trusting it");
-        return None;
+    if is_valid_hyperd_endpoint(reported, state_dir) {
+        return Some(TrustedEngine {
+            endpoint: reported.to_owned(),
+            credentials: None,
+        });
     }
-    Some(reported.to_owned())
+    if is_loopback_tcp_endpoint(reported) {
+        let Some(credentials) = engine_credentials_in(state_dir, health) else {
+            tracing::warn!(
+                "daemon record names a TCP hyperd endpoint but carries no engine login; \
+                 treating it as unusable"
+            );
+            return None;
+        };
+        return Some(TrustedEngine {
+            endpoint: reported.to_owned(),
+            credentials: Some(credentials),
+        });
+    }
+    tracing::warn!(
+        "daemon hyperd endpoint is neither a daemon-owned IPC channel nor loopback TCP; \
+         not trusting it"
+    );
+    None
 }
 
 #[cfg(test)]
@@ -889,6 +1024,9 @@ mod tests {
             identity: Some(identity.clone()),
             protocol_version: DAEMON_PROTOCOL_VERSION,
             control_token: None,
+            engine_user: None,
+            engine_password: None,
+            rejected_clients: None,
         };
         match catch_serde(|| serde_json::to_value(&new_record)) {
             Ok(new_wire) => {
@@ -1962,7 +2100,102 @@ mod tests {
         let health = HealthEndpoint::from_record(&info.health_endpoint, dir.path()).unwrap();
         assert_eq!(
             trusted_hyperd_endpoint(&info, &health, dir.path()),
-            Some(legit_socket(dir.path()))
+            Some(TrustedEngine {
+                endpoint: legit_socket(dir.path()),
+                credentials: None,
+            })
+        );
+    }
+
+    fn tcp_info(dir: &Path) -> DaemonInfo {
+        DaemonInfo {
+            hyperd_endpoint: "127.0.0.1:54321".to_owned(),
+            ..info_for(dir, 4242)
+        }
+    }
+
+    #[test]
+    fn a_tcp_engine_record_with_a_password_yields_the_endpoint_and_login() {
+        let dir = short_state_dir();
+        let info = tcp_info(dir.path());
+        let login = EngineCredentials {
+            user: "tableau_internal_user".to_owned(),
+            password: EnginePassword::new("s3cret-test-password"),
+        };
+        let token = ControlToken::generate().unwrap();
+        write_enriched_discovery_file_in(dir.path(), &info, &token, Some(&login)).unwrap();
+        let _daemon = LiveDaemon::start(dir.path(), &info);
+        let health = HealthEndpoint::from_record(&info.health_endpoint, dir.path()).unwrap();
+
+        assert_eq!(
+            trusted_hyperd_endpoint(&info, &health, dir.path()),
+            Some(TrustedEngine {
+                endpoint: "127.0.0.1:54321".to_owned(),
+                credentials: Some(login),
+            })
+        );
+    }
+
+    /// A TCP engine with no password in the record is unusable: connecting
+    /// would be unauthenticated or doomed, so the client falls back to local.
+    #[test]
+    fn a_tcp_engine_record_without_a_password_is_unusable() {
+        let dir = short_state_dir();
+        let info = tcp_info(dir.path());
+        let token = ControlToken::generate().unwrap();
+        write_enriched_discovery_file_in(dir.path(), &info, &token, None).unwrap();
+        let _daemon = LiveDaemon::start(dir.path(), &info);
+        let health = HealthEndpoint::from_record(&info.health_endpoint, dir.path()).unwrap();
+
+        assert_eq!(trusted_hyperd_endpoint(&info, &health, dir.path()), None);
+    }
+
+    /// The password is only believed from the record of the daemon that
+    /// answered; a TCP shape other than `127.0.0.1:<port>` never gets it.
+    #[test]
+    fn a_non_loopback_tcp_endpoint_is_never_trusted_even_with_a_password() {
+        let dir = short_state_dir();
+        let login = EngineCredentials {
+            user: "tableau_internal_user".to_owned(),
+            password: EnginePassword::new("s3cret-test-password"),
+        };
+        for endpoint in [
+            "localhost:54321",
+            "10.0.0.5:54321",
+            "127.0.0.1:0",
+            "127.0.0.1",
+        ] {
+            let info = DaemonInfo {
+                hyperd_endpoint: endpoint.to_owned(),
+                ..info_for(dir.path(), 4242)
+            };
+            let token = ControlToken::generate().unwrap();
+            write_enriched_discovery_file_in(dir.path(), &info, &token, Some(&login)).unwrap();
+            let mut daemon = LiveDaemon::start(dir.path(), &info);
+            let health = HealthEndpoint::from_record(&info.health_endpoint, dir.path()).unwrap();
+            assert_eq!(
+                trusted_hyperd_endpoint(&info, &health, dir.path()),
+                None,
+                "{endpoint}"
+            );
+            daemon.stop();
+        }
+    }
+
+    /// What a pre-S.4 client does with a current daemon's record (mixed
+    /// versions, design D7a). Old clients accept only the daemon's IPC
+    /// shape, so a loopback TCP endpoint fails `is_valid_hyperd_endpoint`; the
+    /// old `trusted_hyperd_endpoint` then logs "not a daemon-owned IPC
+    /// channel" and the old `Engine` falls back to local mode. It never
+    /// reaches the engine, so the engine (and the daemon) never see it: the
+    /// failure is a clean fallback on the client side, not an authentication
+    /// error. This pins the shape check an old client relies on.
+    #[test]
+    fn an_old_client_rejects_the_tcp_engine_endpoint_by_shape() {
+        let dir = short_state_dir();
+        assert!(
+            !is_valid_hyperd_endpoint("127.0.0.1:54321", dir.path()),
+            "the IPC-only shape check must keep refusing a TCP engine endpoint"
         );
     }
 
@@ -2007,7 +2240,7 @@ mod tests {
         let dir = short_state_dir();
         let info = info_for(dir.path(), 4242);
         let token = ControlToken::generate().unwrap();
-        write_enriched_discovery_file_in(dir.path(), &info, &token).unwrap();
+        write_enriched_discovery_file_in(dir.path(), &info, &token, None).unwrap();
 
         let raw: Value =
             serde_json::from_slice(&std::fs::read(dir.path().join("daemon.json")).unwrap())

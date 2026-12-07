@@ -238,9 +238,9 @@ existing daemon via `~/.hyperdb/daemon.json` (overridable via
 and the files in it to the owning user, and which needs the override to name a
 path that can carry those permissions: inside `%USERPROFILE%` on Windows, on a
 mode-supporting filesystem on Unix), else auto-spawns one as a detached
-background process. The Engine then connects over the daemon's local IPC
-channel (a Unix domain socket at `<state dir>/sockets/hyper`, or a Windows
-named pipe; `Connection::connect(endpoint, …)`) without owning any
+background process. The Engine then connects to the daemon's shared engine —
+loopback TCP (`127.0.0.1:<port>`) behind a generated password, authenticated
+with strict SCRAM-SHA-256 (see `daemon::engine_auth`) — without owning any
 `HyperProcess`, and records the daemon's `health_endpoint` so the server's
 debounced `HEARTBEAT` targets the discovered endpoint rather than
 re-resolving.
@@ -249,9 +249,15 @@ re-resolving.
 never dialed on its own. `daemon::discovery::trusted_hyperd_endpoint` asks the
 daemon for `STATUS` over the (state-directory-pinned) health endpoint and
 accepts the endpoint only if the reply equals the record's value and has the
-shape of a daemon-owned IPC channel (`<state dir>/sockets/<name>` on Unix, a
-local `\\.\pipe\<name>` on Windows). TCP endpoints and paths outside the
-state directory are refused and the engine falls back to local mode.
+expected shape: loopback `127.0.0.1:<port>` (which also needs the
+`engine_user` / `engine_password` the record carries; a TCP record without them
+is unusable), or, for an older daemon, a daemon-owned IPC channel
+(`<state dir>/sockets/<name>` on Unix, a local `\\.\pipe\<name>` on
+Windows). Any other endpoint is refused and the engine falls back to local
+mode. The password is written only to the owner-only `daemon.json` and is never
+printed by `STATUS`, `doctor`, or the logs. A client too old to know the
+password is refused by its own IPC-shape check and runs in local mode; an old
+client's bare `STOP` is counted in `STATUS` as `rejected_clients`.
 
 Falls back to local mode (per-session `hyperd` via `HyperProcess::new`) when the daemon can't be reached (including a state directory that is not owned by the user or is group/other-writable), or always when `--no-daemon` is passed.
 
