@@ -17,6 +17,7 @@
 //!   Insert:
 //!     - sync  · Inserter (`HyperBinary`)           1 connection
 //!     - sync  · `ChunkSender` (multi-threaded)     1 connection, N workers
+//!     - async · `AsyncInserter` (`HyperBinary`)     1 connection
 //!     - async · `AsyncArrowInserter`                1 connection
 //!     - async · `AsyncArrowInserter` × parallel     N connections
 //!     - async · `spawn_blocking` + `ChunkSender` × parallel N connections
@@ -60,8 +61,9 @@ use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 
 use hyperdb_api::{
-    AsyncArrowInserter, AsyncConnection, ChunkSender, Connection, CreateMode, HyperProcess,
-    InsertChunk, Inserter, Parameters, Result, SqlType, TableDefinition, TransportMode,
+    AsyncArrowInserter, AsyncConnection, AsyncInserter, ChunkSender, Connection, CreateMode,
+    HyperProcess, InsertChunk, Inserter, Parameters, Result, SqlType, TableDefinition,
+    TransportMode,
 };
 
 use common::{
@@ -151,6 +153,20 @@ fn main() -> Result<()> {
         let rec = sync_chunk_sender(&endpoint, db, rows, workers)?;
         println!(
             "  sync  · ChunkSender (multi-thread){:>9} rows · {:.3}s · {}",
+            fmt_count(rec.rows),
+            rec.elapsed_secs,
+            fmt_rate(rec.rows_per_sec())
+        );
+        records.push(rec);
+    }
+
+    // Async AsyncInserter (HyperBinary, single connection).
+    {
+        let db = "test_results/suite_async_inserter.hyper";
+        let _ = std::fs::remove_file(db);
+        let rec = rt.block_on(async_inserter_single(&endpoint, db, rows))?;
+        println!(
+            "  async · AsyncInserter (HyperBinary){:>9} rows · {:.3}s · {}",
             fmt_count(rec.rows),
             rec.elapsed_secs,
             fmt_rate(rec.rows_per_sec())
@@ -439,6 +455,41 @@ fn chunk_sender_worker(
             .map_err(|e| hyperdb_api::Error::internal(format!("mpsc send: {e}")))?;
     }
     Ok(())
+}
+
+// =============================================================================
+// INSERT: async AsyncInserter (HyperBinary, single connection)
+// =============================================================================
+
+async fn async_inserter_single(endpoint: &str, db_path: &str, rows: i64) -> Result<BenchRecord> {
+    let conn = AsyncConnection::connect(endpoint, db_path, CreateMode::CreateAndReplace).await?;
+    conn.execute_command(&format!("CREATE TABLE measurements ({MEASUREMENTS_DDL})"))
+        .await?;
+    let table_def = make_table_def("measurements");
+
+    let start = Instant::now();
+    let total = {
+        let mut inserter = AsyncInserter::new(&conn, &table_def)?;
+        for i in 0..rows {
+            let id = gen_id(0, i);
+            inserter.add_i32(id)?;
+            inserter.add_i32(gen_sensor_id(id))?;
+            inserter.add_f64(gen_value(id))?;
+            inserter.add_i64(gen_timestamp(id))?;
+            inserter.end_row().await?;
+        }
+        inserter.execute().await?
+    };
+    let elapsed = start.elapsed().as_secs_f64();
+    conn.close().await?;
+    Ok(BenchRecord {
+        workload: "insert.bulk".to_string(),
+        flavor: "async",
+        variant: "AsyncInserter (HyperBinary)".to_string(),
+        rows: total,
+        bytes: total as usize * BYTES_PER_ROW,
+        elapsed_secs: elapsed,
+    })
 }
 
 // =============================================================================
