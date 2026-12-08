@@ -26,7 +26,7 @@ exclude = ["hyperdb-compile-check"]
 # `cargo build --manifest-path hyperdb-compile-check/Cargo.toml`.
 
 [workspace.package]
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -59,7 +59,7 @@ webpki-roots = "1.0"
 zeroize = "1.8"
 # Salesforce OAuth dependencies
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "form"] }
-jsonwebtoken = { version = "11", default-features = false, features = ["use_pem", "rust_crypto"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 rsa = { version = "0.9", features = ["pem"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

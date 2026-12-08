@@ -229,7 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Step 1: spin up engine ─────────────────────────────────────────
     section("Step 1 · Launch the engine (local database)");
-    let mut engine = Engine::new(None)?;
+    let mut engine = Engine::new_no_daemon(None)?;
     println!("   Ephemeral DB: {}", engine.ephemeral_path().display());
     println!("   Log dir:   {}", engine.log_dir().display());
     println!("   hyperd is running: {}", engine.is_running());

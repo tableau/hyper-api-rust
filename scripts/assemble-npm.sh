@@ -54,6 +54,7 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  PLATFORM="darwin-arm64";  EXE=""; HYPERD_BIN="hyperd" ;;
   Darwin-x86_64) PLATFORM="darwin-x64";    EXE=""; HYPERD_BIN="hyperd" ;;
   Linux-x86_64)  PLATFORM="linux-x64-gnu"; EXE=""; HYPERD_BIN="hyperd" ;;
+  Linux-aarch64) PLATFORM="linux-arm64-gnu"; EXE=""; HYPERD_BIN="hyperd" ;;
   MINGW*|MSYS*)  PLATFORM="win32-x64-msvc"; EXE=".exe"; HYPERD_BIN="hyperd.exe" ;;
   *)
     echo "ERROR: Unsupported platform: $(uname -s)-$(uname -m)" >&2
@@ -112,13 +113,13 @@ echo "Packing hyperdb-mcp-${PLATFORM}..."
 (cd "${MCP_DEST}" && npm pkg set "version=${VERSION}" && npm pack --quiet)
 
 # Inject version + optionalDependencies into the umbrella, then pack.
-# Pin all 3 published platforms (must stay in sync with the publish
+# Pin all 4 published platforms (must stay in sync with the publish
 # loop in npm-build-publish.yml).
 echo "Packing hyperdb-mcp (main)..."
 (
   cd "${ROOT}/hyperdb-mcp/npm"
   npm pkg set "version=${VERSION}"
-  for p in darwin-arm64 linux-x64-gnu win32-x64-msvc; do
+  for p in darwin-arm64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
     npm pkg set "optionalDependencies.hyperdb-mcp-$p=${VERSION}"
   done
   npm pack --quiet
@@ -161,7 +162,7 @@ if [[ -f "${NODE_LIB}" ]]; then
   (
     cd "${ROOT}/hyperdb-api-node"
     npm pkg set "version=${VERSION}"
-    for p in darwin-arm64 linux-x64-gnu win32-x64-msvc; do
+    for p in darwin-arm64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
       npm pkg set "optionalDependencies.hyperdb-api-node-$p=${VERSION}"
     done
     npm pack --quiet

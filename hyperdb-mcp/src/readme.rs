@@ -123,8 +123,8 @@ snapshot of every table, for Tableau.
   degraded). `engine.connection`, the `hyperd` endpoint for another Hyper client: `transport`
   tcp|unix_domain_socket|named_pipe · `host`, `port` (TCP only, else null) · `socket_path` (IPC only,
   else null) · `connection_descriptor`, the scheme-qualified string `hyperd` emits and the Hyper API
-  accepts (`tab.tcp://host:port`). Shared daemon → IPC; private `hyperd` (`--no-daemon` or daemon
-  fallback) → TCP. ⚠ `engine_busy: true` → partial, non-definitive response; `hyperd_running: false`
+  accepts (`tab.tcp://host:port`). Shared daemon → TCP on 127.0.0.1 behind a generated password (held by the daemon and its clients,
+  not shown here); private `hyperd` (`--no-daemon` or daemon fallback) → TCP. ⚠ `engine_busy: true` → partial, non-definitive response; `hyperd_running: false`
   is inconclusive; retry `status` for full statistics after the in-progress operation completes
 
 ### Export

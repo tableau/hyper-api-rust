@@ -15,7 +15,9 @@ function getPlatformPackage() {
       // reliable again — see npm-build-publish.yml matrix.
       return arch === 'arm64' ? 'hyperdb-mcp-darwin-arm64' : null
     case 'linux':
-      return 'hyperdb-mcp-linux-x64-gnu'
+      // glibc only: musl (Alpine) has no prebuilt package.
+      if (arch === 'arm64') return 'hyperdb-mcp-linux-arm64-gnu'
+      return arch === 'x64' ? 'hyperdb-mcp-linux-x64-gnu' : null
     case 'win32':
       return 'hyperdb-mcp-win32-x64-msvc'
     default:

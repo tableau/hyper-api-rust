@@ -666,7 +666,7 @@ dependencies = [
  "scroll",
  "serde_json",
  "thiserror 2.0.21",
- "wkt",
+ "wkt 0.14.0",
 ]
 
 [[package]]
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "hyperdb-api"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "arrow",
  "async-stream",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "hyperdb-api-core"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "base64 0.23.1",
  "byteorder",
@@ -926,13 +926,13 @@ dependencies = [
  "tonic-prost-build",
  "tracing",
  "webpki-roots",
- "wkt",
+ "wkt 0.15.0",
  "zeroize",
 ]
 
 [[package]]
 name = "hyperdb-compile-check"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "hyperdb-api",
  "parking_lot",
@@ -1565,9 +1565,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -2170,6 +2170,19 @@ name = "wkt"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "efb2b923ccc882312e559ffaa832a055ba9d1ac0cc8e86b3e25453247e4b81d7"
+dependencies = [
+ "geo-traits",
+ "geo-types",
+ "log",
+ "num-traits",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "wkt"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9ea54d13e287a50e6e6535389106d309fdbdc491a33a1b570260c4ee7f5b61b"
 dependencies = [
  "geo-traits",
  "geo-types",

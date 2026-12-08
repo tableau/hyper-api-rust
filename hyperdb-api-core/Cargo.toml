@@ -28,7 +28,7 @@ socket2 = { workspace = true }
 
 # Geography dependencies (types layer)
 geo-types = { version = "0.7" }
-wkt = { version = "0.14" }
+wkt = { version = "0.15" }
 geozero = { version = "0.15", features = ["with-wkb", "with-geo"] }
 
 # Chrono (types layer; required)
@@ -65,7 +65,7 @@ serde_json = { workspace = true }
 
 # Salesforce OAuth authentication (optional, via standalone crate)
 # x-release-please-start-version
-hyperdb-api-salesforce = { path = "../hyperdb-api-salesforce", version = "=1.0.0-rc.6", optional = true }
+hyperdb-api-salesforce = { path = "../hyperdb-api-salesforce", version = "=1.0.0-rc.7", optional = true }
 # x-release-please-end
 
 # Arrow parsing for catalog operations (optional, used by authenticated_client)

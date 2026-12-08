@@ -69,6 +69,12 @@ fn acquire_env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// `verb` with the control token the daemon in `dir` published in its record,
+/// as a real client sends it.
+fn with_recorded_token(verb: &str, dir: &Path, endpoint: &HealthEndpoint) -> String {
+    health::authenticated_command(verb, discovery::control_token_in(dir, endpoint).as_ref())
+}
+
 // ─── Unit tests: DaemonState (no env vars, safe to run in parallel) ───────────
 
 /// A `DaemonState` for a daemon whose endpoint lives in a fresh state
@@ -434,13 +440,49 @@ fn health_protocol_stop_triggers_shutdown() {
 
     assert!(!health.state.should_shutdown());
 
-    let response = health::send_command(&health.endpoint, "STOP").unwrap();
+    let stop = health::authenticated_command("STOP", Some(health.state.control_token()));
+    let response = health::send_command(&health.endpoint, &stop).unwrap();
     assert_eq!(response.trim(), "STOPPING");
 
     assert!(health.state.should_shutdown());
 
     // Health listener should exit its loop
     health.join();
+}
+
+#[test]
+fn health_protocol_stop_without_or_with_wrong_token_is_rejected() {
+    let (_dir, mut health) = start_health_listener();
+
+    for command in ["STOP", "STOP wrong-token", "STOP "] {
+        let response = health::send_command(&health.endpoint, command).unwrap();
+        assert_eq!(response.trim(), "ERR unauthorized", "command {command:?}");
+    }
+    assert!(
+        !health.state.should_shutdown(),
+        "a rejected STOP must not shut the daemon down"
+    );
+
+    // The daemon is still serving, and the right token still works.
+    let stop = health::authenticated_command("STOP", Some(health.state.control_token()));
+    assert_eq!(
+        health::send_command(&health.endpoint, &stop)
+            .unwrap()
+            .trim(),
+        "STOPPING"
+    );
+    health.join();
+}
+
+#[test]
+fn health_protocol_status_never_contains_the_token() {
+    let (_dir, health) = start_health_listener();
+
+    let response = health::send_command(&health.endpoint, "STATUS").unwrap();
+    assert!(!response.contains(health.state.control_token().as_str()));
+    let parsed: serde_json::Value = serde_json::from_str(response.trim()).unwrap();
+    assert!(parsed.get("control_token").is_none());
+    assert_eq!(parsed["protocol_version"], 1);
 }
 
 #[test]
@@ -467,7 +509,9 @@ fn health_protocol_report_hyperd_error_sets_flag() {
 
     assert!(!health.state.consume_restart_request(), "flag starts clear");
 
-    let response = health::send_command(&health.endpoint, "REPORT_HYPERD_ERROR").unwrap();
+    let report =
+        health::authenticated_command("REPORT_HYPERD_ERROR", Some(health.state.control_token()));
+    let response = health::send_command(&health.endpoint, &report).unwrap();
     assert_eq!(response.trim(), "OK");
 
     // The handler ran on a different thread. The flag is set before the OK
@@ -475,6 +519,27 @@ fn health_protocol_report_hyperd_error_sets_flag() {
     assert!(
         health.state.consume_restart_request(),
         "REPORT_HYPERD_ERROR must set the restart-requested flag"
+    );
+}
+
+#[test]
+fn health_protocol_unauthorized_reports_never_set_the_restart_flag() {
+    let (_dir, health) = start_health_listener();
+
+    // The restart flag is the only path from a report to a restart (and so to
+    // `RESTART_LIMIT`). More than `RESTART_LIMIT` rejected reports must leave
+    // it clear.
+    for command in ["REPORT_HYPERD_ERROR", "REPORT_HYPERD_ERROR nope"]
+        .into_iter()
+        .cycle()
+        .take(hyperdb_mcp::daemon::run::RESTART_LIMIT + 1)
+    {
+        let response = health::send_command(&health.endpoint, command).unwrap();
+        assert_eq!(response.trim(), "ERR unauthorized", "command {command:?}");
+    }
+    assert!(
+        !health.state.consume_restart_request(),
+        "a rejected report must not request a restart"
     );
 }
 
@@ -711,6 +776,16 @@ fn run_engine_report_child() {
         .expect("daemon info mutex must not be poisoned")
         .clone();
     discovery::write_discovery_file(&daemon_info).expect("write isolated daemon discovery record");
+    // A real daemon publishes its control token with the record; the report is
+    // only honored when the client reads and sends it.
+    let mut record = serde_json::to_value(&daemon_info).expect("record as JSON");
+    record["protocol_version"] = serde_json::Value::from(1);
+    record["control_token"] = serde_json::Value::from(health.state.control_token().as_str());
+    std::fs::write(
+        discovery::discovery_file_path().expect("discovery file path"),
+        serde_json::to_vec(&record).expect("serialize record"),
+    )
+    .expect("rewrite discovery record with the control token");
     assert!(
         !health.state.consume_restart_request(),
         "restart flag must begin clear"
@@ -1795,7 +1870,11 @@ fn client_report_triggers_restart_after_kill() {
     // Even so, the monitor only reacts on its 5s tick, so the worst-case
     // recovery time is unchanged. This test just verifies the report path
     // triggers the same restart as detection-via-polling.
-    let response = health::send_command(&daemon.endpoint, "REPORT_HYPERD_ERROR").unwrap();
+    let response = health::send_command(
+        &daemon.endpoint,
+        &with_recorded_token("REPORT_HYPERD_ERROR", &daemon.state_dir, &daemon.endpoint),
+    )
+    .unwrap();
     assert_eq!(response.trim(), "OK");
 
     let new_endpoint = wait_for_live_hyperd_after_kill(
@@ -2399,7 +2478,10 @@ impl TestDaemon {
 
 impl Drop for TestDaemon {
     fn drop(&mut self) {
-        let _ = health::send_command(&self.endpoint, "STOP");
+        let _ = health::send_command(
+            &self.endpoint,
+            &with_recorded_token("STOP", &self.state_dir, &self.endpoint),
+        );
         // The daemon holds the state directory's lock until after its `hyperd`
         // has exited, so the lock being free is the one reliable sign of full
         // shutdown (`HyperProcess` drop can take ~5s). Waiting on the control
@@ -2635,7 +2717,11 @@ fn a_daemon_started_right_after_stop_takes_over_the_state_directory() {
     let bound = Duration::from_secs(3);
     let exit_bound = Duration::from_secs(15);
     let started = Instant::now();
-    let response = health::send_command(&endpoint, "STOP").expect("STOP reaches daemon A");
+    let response = health::send_command(
+        &endpoint,
+        &with_recorded_token("STOP", &state_dir, &endpoint),
+    )
+    .expect("STOP reaches daemon A");
     assert_eq!(response.trim(), "STOPPING");
     let daemon_b = spawn_daemon_thread();
 
@@ -2675,7 +2761,10 @@ fn a_daemon_started_right_after_stop_takes_over_the_state_directory() {
 
     // Tear B down and wait for its lock, as TestDaemon does.
     let endpoint_b = HealthEndpoint::from_record(&info_b.health_endpoint, &state_dir).unwrap();
-    let _ = health::send_command(&endpoint_b, "STOP");
+    let _ = health::send_command(
+        &endpoint_b,
+        &with_recorded_token("STOP", &state_dir, &endpoint_b),
+    );
     hyperdb_mcp::daemon::spawn::wait_for_lock_release(&state_dir, Duration::from_secs(15))
         .expect("daemon B releases the lock after STOP");
     daemon_b
@@ -2699,7 +2788,11 @@ fn stop_removes_the_daemon_record_promptly() {
     assert!(record.exists(), "a running daemon has a record");
 
     let sent = Instant::now();
-    health::send_command(&daemon.endpoint, "STOP").expect("STOP reaches the daemon");
+    health::send_command(
+        &daemon.endpoint,
+        &with_recorded_token("STOP", &daemon.state_dir, &daemon.endpoint),
+    )
+    .expect("STOP reaches the daemon");
     while record.exists() {
         assert!(
             sent.elapsed() < Duration::from_secs(1),
@@ -2708,4 +2801,297 @@ fn stop_removes_the_daemon_record_promptly() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+// ─── Shared engine on TCP behind a generated password (Task S.4) ──────────────
+
+/// `daemon.json` as raw JSON (the password is deliberately not on `DaemonInfo`).
+fn read_daemon_record(state_dir: &Path) -> serde_json::Value {
+    let raw = std::fs::read(state_dir.join("daemon.json")).expect("read daemon.json");
+    serde_json::from_slice(&raw).expect("daemon.json is JSON")
+}
+
+/// The generated engine password the daemon recorded.
+fn recorded_engine_password(state_dir: &Path) -> String {
+    read_daemon_record(state_dir)["engine_password"]
+        .as_str()
+        .expect("a TCP engine's record carries engine_password")
+        .to_owned()
+}
+
+fn engine_connect(
+    endpoint: &str,
+    password: Option<&str>,
+) -> Result<hyperdb_api::Connection, hyperdb_api::Error> {
+    let mut builder = hyperdb_api::ConnectionBuilder::new(endpoint)
+        .user(hyperdb_mcp::daemon::engine_auth::ENGINE_USER);
+    if let Some(password) = password {
+        builder = builder.password(password).require_scram_sha256(true);
+    }
+    builder.build()
+}
+
+/// The daemon's engine is loopback TCP, rejects a password-less and a
+/// wrong-password connection, and admits the password from the record.
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn daemon_engine_is_tcp_and_requires_the_recorded_password() {
+    let _lock = acquire_env_lock();
+    let daemon = TestDaemon::start();
+    let endpoint = daemon.info.hyperd_endpoint.as_str();
+    assert!(
+        endpoint
+            .strip_prefix("127.0.0.1:")
+            .is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0)),
+        "engine endpoint must be 127.0.0.1:<port>, was {endpoint}"
+    );
+
+    // What an old (pre-S.4) client's raw, non-strict, password-less connect
+    // sees if it ever reached this engine. (An old client does not get this
+    // far: its IPC-shape check refuses the TCP endpoint first.)
+    let seen_by_old_client =
+        engine_connect(endpoint, None).expect_err("a password-less connection must be rejected");
+    eprintln!("an old client reaching the TCP engine sees: {seen_by_old_client}");
+    assert!(
+        matches!(seen_by_old_client, hyperdb_api::Error::Authentication(_)),
+        "got {seen_by_old_client:?}"
+    );
+    assert!(engine_connect(endpoint, Some("wrong-password")).is_err());
+
+    let password = recorded_engine_password(&daemon.state_dir);
+    let connection = engine_connect(endpoint, Some(&password)).expect("recorded password connects");
+    let one: i32 = connection.fetch_scalar("SELECT 1").unwrap();
+    assert_eq!(one, 1);
+
+    // The client library path (`Engine`) logs in with the same record.
+    let tmp = TempDir::new().unwrap();
+    let engine = hyperdb_mcp::engine::Engine::new(Some(
+        tmp.path().join("t.hyper").to_str().unwrap().to_string(),
+    ))
+    .expect("engine connects to the daemon's TCP engine with the recorded password");
+    assert!(engine.is_running());
+    assert_eq!(engine.hyperd_endpoint().unwrap(), endpoint);
+}
+
+/// The config file and `daemon.json` are readable by the owner only.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn engine_auth_config_and_daemon_record_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _lock = acquire_env_lock();
+    let daemon = TestDaemon::start();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    assert_eq!(mode(&daemon.state_dir.join("daemon.json")), 0o600);
+    assert_eq!(
+        mode(&daemon.state_dir.join("engine/hyperd-auth.json")),
+        0o600
+    );
+    assert_eq!(mode(&daemon.state_dir.join("engine")), 0o700);
+    // The password is in `daemon.json` and nowhere else on the daemon's disk
+    // surface except the (owner-only) verifier file, which holds a hash.
+    let config = std::fs::read_to_string(daemon.state_dir.join("engine/hyperd-auth.json")).unwrap();
+    assert!(!config.contains(&recorded_engine_password(&daemon.state_dir)));
+    assert!(config.contains("SCRAM-SHA-256$4096:"));
+}
+
+/// A supervisor restart of `hyperd` reuses the config file, so the password in
+/// `daemon.json` stays valid for clients that read it earlier.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn engine_password_survives_a_supervisor_restart() {
+    let _lock = acquire_env_lock();
+    let daemon = TestDaemon::start();
+    let before = recorded_engine_password(&daemon.state_dir);
+
+    let pid = find_hyperd_pid_for_endpoint(&daemon.info.hyperd_endpoint)
+        .expect("find hyperd pid before kill");
+    kill_pid(pid);
+    let new_endpoint = wait_for_live_hyperd_after_kill(
+        &daemon.endpoint,
+        &daemon.info.hyperd_endpoint,
+        RESTART_READINESS_BUDGET_SECS,
+    )
+    .expect("daemon restarts hyperd");
+
+    assert_eq!(recorded_engine_password(&daemon.state_dir), before);
+    let connection = engine_connect(&new_endpoint, Some(&before))
+        .expect("the pre-restart password works against the restarted engine");
+    let one: i32 = connection.fetch_scalar("SELECT 1").unwrap();
+    assert_eq!(one, 1);
+    assert!(engine_connect(&new_endpoint, None).is_err());
+}
+
+/// A client that cannot authenticate to the control channel (an older client's
+/// bare `STOP`) is refused and counted; STATUS reports the count and names the
+/// upgrade, without the password or token.
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn status_reports_a_rejected_old_client_and_names_the_upgrade() {
+    let _lock = acquire_env_lock();
+    let daemon = TestDaemon::start();
+
+    let status: serde_json::Value = serde_json::from_str(
+        health::send_command(&daemon.endpoint, "STATUS")
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    assert!(
+        status.get("rejected_clients").is_none(),
+        "no rejected clients yet: {status}"
+    );
+
+    // What an old client's bare `STOP` gets.
+    let reply = health::send_command(&daemon.endpoint, "STOP").unwrap();
+    assert_eq!(reply.trim(), "ERR unauthorized");
+
+    let raw = health::send_command(&daemon.endpoint, "STATUS").unwrap();
+    let status: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+    assert_eq!(status["rejected_clients"]["count"], 1, "{raw}");
+    assert!(
+        status["rejected_clients"]["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.to_lowercase().contains("upgrade")),
+        "the hint must name the upgrade: {raw}"
+    );
+    assert!(!raw.contains(&recorded_engine_password(&daemon.state_dir)));
+}
+
+/// The password reaches only `daemon.json`: not STATUS, not `doctor`, not the
+/// daemon's log or stderr, and not `hyperd`'s command line or environment as
+/// `ps` shows them. Uses a real `hyperdb-mcp daemon` process so the daemon's
+/// own log file is the one inspected.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn engine_password_never_appears_in_status_doctor_log_or_ps() {
+    let _lock = acquire_env_lock();
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("s");
+    let stderr_path = tmp.path().join("daemon.stderr");
+
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hyperdb-mcp"));
+    command.env_clear();
+    preserve_child_runtime_environment(&mut command);
+    command
+        .current_dir(tmp.path())
+        .env("HOME", tmp.path())
+        .env("HYPERDB_STATE_DIR", &state_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).unwrap())
+        .args(["daemon"]);
+    if let Some(hyperd) = std::env::var_os("HYPERD_PATH") {
+        command.env("HYPERD_PATH", hyperd);
+    }
+    let mut child = command.spawn().expect("spawn hyperdb-mcp daemon");
+
+    let started = Instant::now();
+    let info = loop {
+        if let Some(info) = discovery::discover_in(&state_dir) {
+            break info;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("daemon exited early: {status}");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(150),
+            "daemon did not start in 150s"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let password = recorded_engine_password(&state_dir);
+    assert!(password.len() >= 32);
+    let health_endpoint = HealthEndpoint::from_record(&info.health_endpoint, &state_dir).unwrap();
+
+    let status = health::send_command(&health_endpoint, "STATUS").unwrap();
+    let doctor = run_cli_bounded(&["doctor", "--json"], &state_dir, Duration::from_secs(60));
+    let doctor_human = run_cli_bounded(&["doctor"], &state_dir, Duration::from_secs(60));
+    let daemon_status = run_cli_bounded(&["daemon", "status"], &state_dir, Duration::from_secs(30));
+    let hyperd_pid = find_hyperd_pid_for_endpoint(&info.hyperd_endpoint).expect("hyperd pid");
+    // `ps eww` prints the command line and (where permitted) the environment.
+    let ps = std::process::Command::new("ps")
+        .args(["eww", "-p", &hyperd_pid.to_string()])
+        .output()
+        .expect("run ps");
+    let ps_all = std::process::Command::new("ps")
+        .args(["eww", "-p", &child.id().to_string()])
+        .output()
+        .expect("run ps for the daemon");
+
+    // Stop before reading the log so it is complete.
+    let stop = run_cli_bounded(&["daemon", "stop"], &state_dir, Duration::from_secs(60));
+    assert!(stop.status.success(), "daemon stop failed");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "daemon did not exit after stop");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let log =
+        std::fs::read_to_string(state_dir.join("logs/hyperdb-daemon.log")).unwrap_or_default();
+    let stderr = std::fs::read_to_string(&stderr_path).unwrap();
+    let surfaces: [(&str, String); 9] = [
+        ("STATUS", status),
+        (
+            "doctor --json",
+            String::from_utf8_lossy(&doctor.stdout).into_owned(),
+        ),
+        (
+            "doctor --json stderr",
+            String::from_utf8_lossy(&doctor.stderr).into_owned(),
+        ),
+        (
+            "doctor",
+            String::from_utf8_lossy(&doctor_human.stdout).into_owned(),
+        ),
+        (
+            "daemon status",
+            String::from_utf8_lossy(&daemon_status.stdout).into_owned(),
+        ),
+        ("daemon log", log.clone()),
+        ("daemon stderr", stderr),
+        (
+            "ps hyperd",
+            String::from_utf8_lossy(&ps.stdout).into_owned(),
+        ),
+        (
+            "ps daemon",
+            String::from_utf8_lossy(&ps_all.stdout).into_owned(),
+        ),
+    ];
+    for (name, text) in &surfaces {
+        assert!(
+            !text.contains(&password),
+            "the engine password leaked into {name}"
+        );
+    }
+    assert!(
+        !log.is_empty(),
+        "the daemon log must exist and be non-empty"
+    );
+    // Sanity: the ps capture really saw hyperd (it names the config file).
+    assert!(
+        surfaces[7].1.contains("hyperd"),
+        "ps did not show hyperd: {}",
+        surfaces[7].1
+    );
 }

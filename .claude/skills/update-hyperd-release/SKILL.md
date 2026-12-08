@@ -182,6 +182,15 @@ Require `failed=0`. Then the pre-commit gate: `cargo fmt --all -- --check` and
 `cargo clippy --workspace --all-targets --all-features -- -D warnings` (CI's exact
 clippy command).
 
+The shared daemon's engine authenticates through a `hyperd` settings file
+(`authorized_users`, run with `--strict-settings-mode`) that `hyperd --help` does
+not document. `cargo test -p hyperdb-mcp --lib hyperd_auth_config_strict_mode_guard`
+(in `hyperdb-mcp/src/daemon/run.rs`) proves the pinned engine still honours it
+and still fails startup on an unknown setting. If it fails after a bump,
+`authorized_users` changed: read the "Fallback" section of
+`hyperdb-mcp/src/daemon/engine_auth.rs` (the `HYPER_INITIAL_USER_PASSWORD`
+route, designed but not implemented) before touching the daemon.
+
 ### 7. A/B benchmark vs the previous pin
 
 The canonical harness is the **unified suite**
@@ -247,6 +256,7 @@ markdownlint MD024.
 - [ ] `.hyperd/current/hyperd --version` reports the new version
 - [ ] `file` confirms the macos-arm64 binary is native arm64
 - [ ] `cargo test --workspace` → `failed=0` against the new engine
+- [ ] `hyperd_auth_config_strict_mode_guard` passes (the daemon's engine auth config still works under strict mode)
 - [ ] `cargo fmt --check` + CI-exact `cargo clippy` clean
 - [ ] A/B benchmark done (medians of ≥3 runs @ 100M rows); scratch `.hyperd-old` removed
 - [ ] Row appended to `docs/hyperd-release-benchmarks.md`

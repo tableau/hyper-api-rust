@@ -148,9 +148,11 @@ fn build_watcher_pool(
     })?;
     let endpoint = eng.hyperd_endpoint()?;
     let workspace = resolve_pool_workspace(eng, attachments, target_db)?;
-    let cfg = PoolConfig::new(endpoint, workspace)
-        .create_mode(CreateMode::DoNotCreate)
-        .max_size(concurrency);
+    let cfg = eng.authenticate_pool(
+        PoolConfig::new(endpoint, workspace)
+            .create_mode(CreateMode::DoNotCreate)
+            .max_size(concurrency),
+    );
     Ok(Arc::new(create_pool(cfg).map_err(|e| {
         McpError::new(
             ErrorCode::InternalError,

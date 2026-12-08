@@ -408,6 +408,11 @@ pub struct Engine {
     hyper: Option<HyperProcess>,
     /// Stored endpoint for daemon mode (the daemon advertises this).
     daemon_endpoint: Option<String>,
+    /// The login for the daemon's shared engine. `Some` exactly when the
+    /// engine is the TCP one a current daemon runs behind a password; `None` in
+    /// local mode and for an older daemon's IPC engine (which has no password).
+    /// Never logged or printed (`EngineCredentials`' `Debug` redacts it).
+    daemon_credentials: Option<daemon::engine_auth::EngineCredentials>,
     /// The daemon's health endpoint (Unix socket path or named pipe), if
     /// connected via daemon mode. `None` in local mode. Used by the server's
     /// heartbeat logic to reach the daemon this engine actually connected to.
@@ -563,6 +568,7 @@ impl Engine {
         Ok(Self {
             hyper: Some(hyper),
             daemon_endpoint: None,
+            daemon_credentials: None,
             daemon_health_endpoint: None,
             connection,
             ephemeral_path,
@@ -615,22 +621,35 @@ impl Engine {
 
         // `daemon.json` is a locator, not a credential: connect only to an
         // endpoint the authenticated daemon itself confirms and that has the
-        // shape of its own IPC channel (see `trusted_hyperd_endpoint`).
-        let Some(trusted_endpoint) = daemon::discovery::state_dir().ok().and_then(|dir| {
+        // shape of its own engine (see `trusted_hyperd_endpoint`). A TCP engine
+        // also needs the password the daemon recorded; one without it is
+        // unusable and discovery refuses it.
+        let Some(trusted) = daemon::discovery::state_dir().ok().and_then(|dir| {
             daemon::discovery::trusted_hyperd_endpoint(&info, &health_endpoint, &dir)
         }) else {
             tracing::warn!("daemon hyperd endpoint was not confirmed, falling back to local mode");
             return Ok(None);
         };
+        let daemon::discovery::TrustedEngine {
+            endpoint: trusted_endpoint,
+            credentials,
+        } = trusted;
         let endpoint = &trusted_endpoint;
         // CreateAndReplace: same rationale as the local path — a per-pid
         // temp file from a crashed prior session shouldn't leak in.
-        let connection = Connection::connect(
-            endpoint,
-            &ephemeral_path.to_string_lossy(),
-            CreateMode::CreateAndReplace,
-        )
-        .map_err(|e| {
+        let mut builder = hyperdb_api::ConnectionBuilder::new(endpoint.as_str())
+            .database(ephemeral_path)
+            .create_mode(CreateMode::CreateAndReplace);
+        if let Some(login) = &credentials {
+            // Strict SCRAM: a TCP engine that offers anything weaker (or no
+            // challenge at all) is not the daemon's engine, and the password
+            // must not be handed to it.
+            builder = builder
+                .user(login.user.as_str())
+                .password(login.password.as_str())
+                .require_scram_sha256(true);
+        }
+        let connection = builder.build().map_err(|e| {
             // The daemon's discovery file points at this endpoint but we can't
             // reach it — hyperd is likely dead. Tell the daemon so it can
             // restart it on its next monitor tick.
@@ -656,6 +675,7 @@ impl Engine {
         Ok(Some(Self {
             hyper: None,
             daemon_endpoint: Some(trusted_endpoint),
+            daemon_credentials: credentials,
             daemon_health_endpoint: Some(health_endpoint),
             connection,
             ephemeral_path: ephemeral_path.to_path_buf(),
@@ -711,6 +731,25 @@ impl Engine {
             .require_endpoint()
             .map(std::string::ToString::to_string)
             .map_err(|e| McpError::new(ErrorCode::InternalError, e.to_string()))
+    }
+
+    /// Apply the shared engine's login to a pool config.
+    ///
+    /// A daemon-mode engine on the TCP engine needs its password (and strict
+    /// SCRAM) on every connection, including the extra ones the watcher and
+    /// `load_files` pools open; local mode and an older daemon's IPC engine
+    /// have none, so the config is returned unchanged.
+    #[must_use]
+    pub fn authenticate_pool(
+        &self,
+        config: hyperdb_api::pool::PoolConfig,
+    ) -> hyperdb_api::pool::PoolConfig {
+        match &self.daemon_credentials {
+            Some(login) => config
+                .auth(login.user.as_str(), login.password.as_str())
+                .require_scram_sha256(true),
+            None => config,
+        }
     }
 
     /// The daemon's health endpoint (a Unix socket path or a named-pipe name),
@@ -2478,9 +2517,9 @@ pub fn describe_endpoint(endpoint: &str) -> Value {
 /// perform a full protocol round-trip. The TCP branch bounds itself with a
 /// short timeout; a local UDS/pipe connect is effectively instant.
 fn probe_endpoint_alive(endpoint: &str) -> bool {
-    // The daemon reaches hyperd over IPC, so the cached endpoint is a Unix
-    // domain socket path on Unix or a named pipe on Windows; only a local
-    // engine's private hyperd is TCP. Probe over whichever transport the
+    // The cached endpoint is a loopback `127.0.0.1:PORT` (a current daemon's
+    // engine, or a local engine's private hyperd) or, from an older daemon, a
+    // Unix domain socket path / Windows named pipe. Probe over whichever transport the
     // endpoint names, mirroring how `Connection::connect` routes it, and drop
     // the connection immediately — this answers only "is hyperd reachable
     // now?". A local UDS/pipe connect is effectively instant, so unlike the

@@ -28,7 +28,7 @@ env:
   # the per-platform wheel tags / sha256s in the build-npm matrix below must
   # match hyperdb-bootstrap/hyperd-version.toml — enforced by
   # .github/scripts/verify-npm-hyperd-pin.py.
-  HYPERD_VERSION: "0.0.26479"
+  HYPERD_VERSION: "0.0.27579"
 
 jobs:
   verify-ci:
@@ -112,26 +112,32 @@ jobs:
             target: aarch64-apple-darwin
             hyperd-slug: macos-arm64
             hyperd-wheel-tag: macosx_13_0_arm64
-            hyperd-sha256: "e80e4dac6d8437ad8c20f36add7e523b18bc06d90d4c605a256c57df8df2c118"
+            hyperd-sha256: "1b43ca0a462c91d803791a0a9ddc2c3d579f773a6b8d2440daa10588fa2a9c4f"
           # TODO: re-enable when macos-13 runners are more available
           # - platform: darwin-x64
           #   os: macos-13
           #   target: x86_64-apple-darwin
           #   hyperd-slug: macos-x86_64
           #   hyperd-wheel-tag: macosx_10_11_x86_64
-          #   hyperd-sha256: "960e276028137847a3870695d9c2d5a1392c173b1e119ff1146d24a75deca71a"
+          #   hyperd-sha256: "28f7277f91a9d00d47b305ab6c1ff356557741276dbf1e93ba51f5b64e21597c"
           - platform: linux-x64-gnu
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             hyperd-slug: linux-x86_64
             hyperd-wheel-tag: manylinux2014_x86_64
-            hyperd-sha256: "9f5ff04c0dc3c17224b7a3f36f297775f2f49aae084da84614003cd6508213bc"
+            hyperd-sha256: "a755a7e016714b84c7fb1cebaad65ed0a487653e784de0323fe69cc3dd20ee10"
+          - platform: linux-arm64-gnu
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            hyperd-slug: linux-arm64
+            hyperd-wheel-tag: manylinux2014_aarch64
+            hyperd-sha256: "6290ab6d50672365f29940d302e2a21f13ca2b1c618e5cede219467b96910500"
           - platform: win32-x64-msvc
             os: windows-2025
             target: x86_64-pc-windows-msvc
             hyperd-slug: windows-x86_64
             hyperd-wheel-tag: win_amd64
-            hyperd-sha256: "7a4f96d2a22351e944fea6db5d03ab5272ad4c0577acc987bfcb3739ed639502"
+            hyperd-sha256: "90e62a64cd1d9004a0cc6595bb4c460dbba2ab9ddb6de994579a82c293f210ba"
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -233,8 +239,10 @@ jobs:
           # The wheel's tableauhyperapi-<version>.dist-info/ carries LICENSE,
           # NOTICES.txt and HYPER_API_OSS_disclosure.txt, so this glob matches.
           # The heredoc below is the fallback if that ever changes, so a miss
-          # is non-fatal.
-          LICENSE_FILE=$(find hyperd-raw -iname "LICENSE*" -o -iname "NOTICE*" | head -1)
+          # is non-fatal. -type f matters: from 0.0.27579 the wheel also ships
+          # a dist-info/licenses/ *directory*, which an unrestricted find hits
+          # first and `cp` then refuses to copy.
+          LICENSE_FILE=$(find hyperd-raw -type f \( -iname "LICENSE*" -o -iname "NOTICE*" \) | head -1)
           if [[ -n "$LICENSE_FILE" ]]; then
             cp "$LICENSE_FILE" LICENSE-HYPERD
           else
@@ -353,8 +361,8 @@ jobs:
         run: |
           set -euo pipefail
           for d in hyperdb-mcp/npm hyperdb-api-node \
-              hyperdb-mcp/npm/{darwin-arm64,linux-x64-gnu,win32-x64-msvc} \
-              hyperdb-api-node/npm/{darwin-arm64,linux-x64-gnu,win32-x64-msvc}; do
+              hyperdb-mcp/npm/{darwin-arm64,linux-x64-gnu,linux-arm64-gnu,win32-x64-msvc} \
+              hyperdb-api-node/npm/{darwin-arm64,linux-x64-gnu,linux-arm64-gnu,win32-x64-msvc}; do
             cp LICENSE-MIT.txt LICENSE-APACHE.txt NOTICE "$d/"
           done
 
@@ -428,12 +436,12 @@ jobs:
         # ship. It must match (a) the build-npm matrix above, (b) the
         # publish loops below, and (c) the `napi.targets` array in
         # hyperdb-api-node/package.json. hyperdb-mcp and hyperdb-api-node
-        # currently ship the same 3 platforms; if that ever diverges,
+        # currently ship the same 4 platforms; if that ever diverges,
         # split into MCP_PLATFORMS / NODE_PLATFORMS arrays here AND
         # below in the publish steps.
         run: |
           set -euo pipefail
-          PLATFORMS=(darwin-arm64 linux-x64-gnu win32-x64-msvc)
+          PLATFORMS=(darwin-arm64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc)
 
           for p in "${PLATFORMS[@]}"; do
             (cd "hyperdb-mcp/npm/$p" && npm pkg set "version=$VERSION")
@@ -463,10 +471,23 @@ jobs:
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          for dir in hyperdb-mcp/npm/darwin-arm64 hyperdb-mcp/npm/linux-x64-gnu hyperdb-mcp/npm/win32-x64-msvc; do
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
+          for dir in hyperdb-mcp/npm/darwin-arm64 hyperdb-mcp/npm/linux-x64-gnu hyperdb-mcp/npm/linux-arm64-gnu hyperdb-mcp/npm/win32-x64-msvc; do
             echo "::group::Publishing $(basename $dir)"
             cd "$dir"
-            npm publish --access public --tag "$NPM_TAG"
+            publish_once --access public --tag "$NPM_TAG"
             cd -
             echo "::endgroup::"
           done
@@ -476,8 +497,22 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           cd hyperdb-mcp/npm
-          npm publish --access public --tag "$NPM_TAG"
+          publish_once --access public --tag "$NPM_TAG"
 
       - name: Publish hyperdb-api-node platform packages
         env:
@@ -485,10 +520,23 @@ jobs:
           NPM_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          for dir in hyperdb-api-node/npm/darwin-arm64 hyperdb-api-node/npm/linux-x64-gnu hyperdb-api-node/npm/win32-x64-msvc; do
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
+          for dir in hyperdb-api-node/npm/darwin-arm64 hyperdb-api-node/npm/linux-x64-gnu hyperdb-api-node/npm/linux-arm64-gnu hyperdb-api-node/npm/win32-x64-msvc; do
             echo "::group::Publishing $(basename $dir)"
             cd "$dir"
-            npm publish --access public --tag "$NPM_TAG"
+            publish_once --access public --tag "$NPM_TAG"
             cd -
             echo "::endgroup::"
           done
@@ -501,5 +549,19 @@ jobs:
         # which would try to re-orchestrate the platform packages our CI
         # has already built and published independently.
         run: |
+          set -euo pipefail
+          # Skip versions already on the registry so a re-dispatch after a
+          # partial publish fills the gap instead of failing on the first
+          # package that went through (npm cannot republish a version).
+          publish_once() {
+            local name ver
+            name=$(node -p "require('./package.json').name")
+            ver=$(node -p "require('./package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "$name@$ver already published; skipping"
+            else
+              npm publish "$@"
+            fi
+          }
           cd hyperdb-api-node
-          npm publish --access public --tag "$NPM_TAG" --ignore-scripts
+          publish_once --access public --tag "$NPM_TAG" --ignore-scripts

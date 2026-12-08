@@ -224,21 +224,64 @@ where
     ///   sequence.
     /// - Returns [`Error`] (I/O) on transport read/write failure.
     pub async fn startup(&mut self, params: &[(&str, &str)], password: Option<&str>) -> Result<()> {
+        self.startup_with_options(params, password, false).await
+    }
+
+    /// Like [`startup`](Self::startup), optionally requiring strict
+    /// SCRAM-SHA-256 authentication.
+    ///
+    /// With `require_scram_sha256` set, the handshake fails before any I/O
+    /// if `password` is `None`; rejects cleartext and MD5 password requests
+    /// without sending anything; and rejects `AuthenticationOk` (and
+    /// `ReadyForQuery`) unless a SASL final message was already verified by
+    /// [`auth::scram_verify_server`] on this connection. Error messages name
+    /// the method the server asked for and never contain the password. With
+    /// `false` this is identical to [`startup`](Self::startup).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`startup`](Self::startup), plus [`Error`] (auth) for
+    /// each strict-mode rejection above.
+    pub async fn startup_with_options(
+        &mut self,
+        params: &[(&str, &str)],
+        password: Option<&str>,
+        require_scram_sha256: bool,
+    ) -> Result<()> {
+        if require_scram_sha256 && password.is_none() {
+            return Err(Error::authentication(
+                "strict SCRAM-SHA-256 authentication requires a password, but none is configured",
+            ));
+        }
         // Send startup message
         frontend::startup_message(params, &mut self.write_buf)?;
         self.flush().await?;
 
         // Handle authentication
         let mut auth_state: Option<AuthState> = None;
+        // Set once a SASL final message has been verified on this connection.
+        let mut scram_verified = false;
 
         loop {
             let msg = self.read_message().await?;
             match msg {
                 Message::AuthenticationOk => {
+                    if require_scram_sha256 && !scram_verified {
+                        return Err(Error::authentication(
+                            "server accepted the connection without SCRAM-SHA-256 \
+                             authentication, but strict SCRAM-SHA-256 is required",
+                        ));
+                    }
                     info!(target: "hyperdb_api", "connection-auth-success");
                 }
                 Message::AuthenticationCleartextPassword => {
                     debug!(target: "hyperdb_api", method = "cleartext", "connection-auth-method");
+                    if require_scram_sha256 {
+                        return Err(Error::authentication(
+                            "server requested cleartext password authentication, \
+                             but strict SCRAM-SHA-256 is required",
+                        ));
+                    }
                     let password = password.ok_or_else(|| {
                         Error::authentication(
                             "server requested cleartext password but none provided",
@@ -249,6 +292,12 @@ where
                 }
                 Message::AuthenticationMd5Password(body) => {
                     debug!(target: "hyperdb_api", method = "MD5", "connection-auth-method");
+                    if require_scram_sha256 {
+                        return Err(Error::authentication(
+                            "server requested MD5 password authentication, \
+                             but strict SCRAM-SHA-256 is required",
+                        ));
+                    }
                     let password = password.ok_or_else(|| {
                         Error::authentication("server requested MD5 password but none provided")
                     })?;
@@ -303,6 +352,7 @@ where
                         Error::authentication("received SASL final without state")
                     })?;
                     auth::scram_verify_server(state, body.data())?;
+                    scram_verified = true;
                 }
                 Message::BackendKeyData(data) => {
                     self.process_id = data.process_id();
@@ -315,6 +365,12 @@ where
                     }
                 }
                 Message::ReadyForQuery(_) => {
+                    if require_scram_sha256 && !scram_verified {
+                        return Err(Error::authentication(
+                            "server reported the connection ready without SCRAM-SHA-256 \
+                             authentication, but strict SCRAM-SHA-256 is required",
+                        ));
+                    }
                     return Ok(());
                 }
                 Message::ErrorResponse(body) => {

@@ -210,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-2025]
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space (Linux only)
@@ -254,7 +254,12 @@ jobs:
 
       - name: Download hyperd
         if: steps.hyperd-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: cargo run --release -p hyperdb-bootstrap --bin hyperdb-bootstrap -- download
+
+      - name: Show hyperd version
+        shell: bash
+        run: .hyperd/current/hyperd --version
 
       - name: Workspace tests
         shell: bash
@@ -320,6 +325,54 @@ jobs:
       - name: Download hyperd
         if: steps.hyperd-cache.outputs.cache-hit != 'true'
         run: cargo run --release -p hyperdb-bootstrap --bin hyperdb-bootstrap -- download
+      - name: Build native addon (debug)
+        run: |
+          cd hyperdb-api-node
+          npm install --ignore-scripts
+          npm run build:debug
+      - name: Smoke test
+        env:
+          HYPERD_PATH: ${{ github.workspace }}/.hyperd/current
+        run: |
+          cd hyperdb-api-node
+          npm test
+
+  node-bindings-arm:
+    # Twin of `node-bindings` on a native Linux ARM runner. Kept as a
+    # separate job (not a matrix leg) so the required check name
+    # `hyperdb-api-node (build + smoke)` is unchanged. It builds the napi addon
+    # for aarch64-unknown-linux-gnu and runs the smoke test against the first
+    # hyperd release that ships an aarch64 wheel; see the `test` job for why.
+    name: hyperdb-api-node (build + smoke, linux-arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system libraries
+        run: sudo apt-get update -q && sudo apt-get install -y libfontconfig1-dev mold protobuf-compiler
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache-key: node-bindings-ubuntu-24.04-arm
+          # See fmt job for rationale.
+          rustflags: ""
+          # See the `test` job: don't let the action's default
+          # CARGO_BUILD_WARNINGS=deny fail on cargo lints.
+          build-warnings: warn
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - name: Cache hyperd binary
+        id: hyperd-cache
+        uses: actions/cache@v6
+        with:
+          path: .hyperd
+          key: hyperd-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('hyperdb-bootstrap/hyperd-version.toml') }}
+      - name: Download hyperd
+        if: steps.hyperd-cache.outputs.cache-hit != 'true'
+        run: cargo run --release -p hyperdb-bootstrap --bin hyperdb-bootstrap -- download
+      - name: Show hyperd version
+        run: .hyperd/current/hyperd --version
       - name: Build native addon (debug)
         run: |
           cd hyperdb-api-node
@@ -469,11 +522,13 @@ jobs:
             hyperdb-mcp/npm/darwin-arm64/package.json
             hyperdb-mcp/npm/darwin-x64/package.json
             hyperdb-mcp/npm/linux-x64-gnu/package.json
+            hyperdb-mcp/npm/linux-arm64-gnu/package.json
             hyperdb-mcp/npm/win32-x64-msvc/package.json
             hyperdb-api-node/package.json
             hyperdb-api-node/npm/darwin-arm64/package.json
             hyperdb-api-node/npm/darwin-x64/package.json
             hyperdb-api-node/npm/linux-x64-gnu/package.json
+            hyperdb-api-node/npm/linux-arm64-gnu/package.json
             hyperdb-api-node/npm/win32-x64-msvc/package.json
           )
           OFFENDERS=()

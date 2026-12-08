@@ -28,7 +28,7 @@ use super::tls::TlsConfig;
 ///     .with_password("mypass")
 ///     .with_connect_timeout(Duration::from_secs(30));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[must_use = "Config uses a consuming builder pattern - each method takes ownership and returns a new instance. You must use the returned value or your configuration changes will be lost"]
 pub struct Config {
     host: String,
@@ -40,6 +40,25 @@ pub struct Config {
     application_name: Option<String>,
     options: Vec<(String, String)>,
     tls: TlsConfig,
+    require_scram_sha256: bool,
+}
+
+// Manual `Debug` so the password never reaches a `{:?}` log line or panic message.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("connect_timeout", &self.connect_timeout)
+            .field("application_name", &self.application_name)
+            .field("options", &self.options)
+            .field("tls", &self.tls)
+            .field("require_scram_sha256", &self.require_scram_sha256)
+            .finish()
+    }
 }
 
 /// libpq connection-string keys that configure TLS. [`Config`]'s `FromStr`
@@ -73,6 +92,7 @@ impl Config {
             // Set HyperBinary format by default for optimal performance
             options: vec![("result_format_code".to_string(), "HyperBinary".to_string())],
             tls: TlsConfig::default(),
+            require_scram_sha256: false,
         }
     }
 
@@ -133,6 +153,44 @@ impl Config {
     pub fn with_tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
         self
+    }
+
+    /// Requires the server to authenticate with SCRAM-SHA-256, and to prove it
+    /// knows the password, or the connection fails; the default is `false`.
+    ///
+    /// With this on, startup:
+    ///
+    /// - fails **before connecting** if no password is configured;
+    /// - rejects a server request for cleartext or MD5 password
+    ///   authentication, **without sending anything**, so a rogue or
+    ///   downgraded server never receives a password or a password hash;
+    /// - rejects `AuthenticationOk` unless a SCRAM server signature was
+    ///   already verified on this connection, so a server that skips
+    ///   authentication ("trust") cannot pass itself off as the engine.
+    ///
+    /// Errors name the method the server asked for and never contain the
+    /// password. With the flag off, authentication behaves exactly as before.
+    pub fn with_require_scram_sha256(mut self, require: bool) -> Self {
+        self.require_scram_sha256 = require;
+        self
+    }
+
+    /// Returns whether strict SCRAM-SHA-256 authentication is required.
+    #[must_use]
+    pub fn require_scram_sha256(&self) -> bool {
+        self.require_scram_sha256
+    }
+
+    /// Fails if strict SCRAM-SHA-256 is required but no password is set.
+    ///
+    /// Called by the `connect*` entry points before any I/O.
+    pub(crate) fn check_strict_scram(&self) -> Result<(), Error> {
+        if self.require_scram_sha256 && self.password.is_none() {
+            return Err(Error::authentication(
+                "strict SCRAM-SHA-256 authentication requires a password, but none is configured",
+            ));
+        }
+        Ok(())
     }
 
     /// Returns the host.
@@ -318,6 +376,23 @@ mod tests {
 
         let err = "h:notaport/db".parse::<Config>().unwrap_err();
         assert!(matches!(err, Error::Config(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn test_strict_scram_defaults_off_and_requires_password() {
+        let config = Config::new();
+        assert!(!config.require_scram_sha256());
+        config
+            .check_strict_scram()
+            .expect("flag off: no password needed");
+
+        let strict = Config::new().with_require_scram_sha256(true);
+        assert!(strict.require_scram_sha256());
+        let err = strict.check_strict_scram().unwrap_err();
+        assert!(matches!(err, Error::Authentication(_)), "got {err:?}");
+
+        let ok = strict.with_password("pw");
+        ok.check_strict_scram().expect("password configured");
     }
 
     /// Mirrors the `///` example on `Config` so the builder chain is still
