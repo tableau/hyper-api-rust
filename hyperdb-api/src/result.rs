@@ -20,7 +20,7 @@ use hyperdb_api_core::client::StreamRow;
 use hyperdb_api_core::types::SqlType;
 
 use crate::arrow_result::{ArrowRowset, FromArrowValue};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// Default chunk size for TCP streaming queries (64K rows).
 pub(crate) const DEFAULT_BINARY_CHUNK_SIZE: usize = 65536;
@@ -1169,11 +1169,17 @@ impl<'conn> Rowset<'conn> {
         }
 
         let chunk_opt: Option<TransportChunk> = match &mut self.inner {
-            RowsetInner::Tcp(stream) => stream.next_chunk()?.map(TransportChunk::Tcp),
+            RowsetInner::Tcp(stream) => stream
+                .next_chunk()
+                .map_err(Error::from_core)?
+                .map(TransportChunk::Tcp),
             RowsetInner::Arrow(arrow) => arrow
                 .next_chunk()?
                 .map(|chunk| TransportChunk::Arrow(Arc::new(chunk.into_batch()))),
-            RowsetInner::Prepared(stream) => stream.next_chunk()?.map(TransportChunk::Tcp),
+            RowsetInner::Prepared(stream) => stream
+                .next_chunk()
+                .map_err(Error::from_core)?
+                .map(TransportChunk::Tcp),
         };
 
         let Some(chunk) = chunk_opt else {

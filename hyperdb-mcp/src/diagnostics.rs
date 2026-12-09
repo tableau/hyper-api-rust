@@ -180,10 +180,8 @@ pub struct InstallationIdentity {
 /// Global CLI inputs that influence a doctor report.
 #[derive(Debug, Clone, Copy)]
 pub struct DoctorOptions<'a> {
-    /// Preferred persistent-database CLI path.
+    /// Persistent-database CLI path.
     pub persistent_db: Option<&'a str>,
-    /// Deprecated persistent-database CLI alias.
-    pub deprecated_workspace: Option<&'a str>,
     /// Disable the reserved persistent attachment.
     pub ephemeral_only: bool,
     /// Effective MCP read-only mode.
@@ -565,7 +563,6 @@ pub fn collect_doctor_report(
 
     let resolved = crate::paths::resolve_persistent_db_path_with_source(
         options.persistent_db,
-        options.deprecated_workspace,
         options.ephemeral_only,
     );
     let persistent_mode = if resolved.path.is_some() {
@@ -623,12 +620,6 @@ pub fn collect_doctor_report(
         warnings.push(doctor_warning(
             "daemon_state_path_unavailable",
             format!("The daemon state path could not be resolved ({kind:?})."),
-        ));
-    }
-    if resolved.source == crate::paths::PersistentDbPathSource::DeprecatedAlias {
-        warnings.push(doctor_warning(
-            "deprecated_persistent_alias",
-            "The persistent path came from deprecated --workspace; use --persistent-db.",
         ));
     }
     if resolved.path.is_none() {
@@ -1470,7 +1461,6 @@ const fn persistent_mode_label(mode: PersistentMode) -> &'static str {
 const fn persistent_source_label(source: crate::paths::PersistentDbPathSource) -> &'static str {
     match source {
         crate::paths::PersistentDbPathSource::Cli => "cli",
-        crate::paths::PersistentDbPathSource::DeprecatedAlias => "deprecated_alias",
         crate::paths::PersistentDbPathSource::Environment => "environment",
         crate::paths::PersistentDbPathSource::PlatformDefault => "platform_default",
         crate::paths::PersistentDbPathSource::Disabled => "disabled",

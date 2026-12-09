@@ -538,7 +538,6 @@ fn public_docs_database_and_read_only_contract() {
             .enumerate()
             .filter_map(|(index, line)| {
                 if !line.contains("workspace")
-                    || line.contains("--workspace")
                     || line.contains("workspace.hyper")
                     || line.contains("hyper://")
                     || line.contains("resource")

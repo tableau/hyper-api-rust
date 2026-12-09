@@ -62,6 +62,7 @@ use tracing::{debug, trace};
 /// - **Remote standalone Hyper**: Not available with [`LogFileStatsProvider`], which needs a
 ///   readable local log file.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct QueryStats {
     /// Total elapsed wall-clock time for the query (seconds); `0.0` if the log
     /// entry has no `elapsed` field.
@@ -94,6 +95,7 @@ pub struct QueryStats {
 
 /// Pre-execution phase statistics (parsing and compilation).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct PreExecutionStats {
     /// Time spent parsing the SQL (seconds).
     pub parsing_time_s: Option<f64>,
@@ -107,6 +109,7 @@ pub struct PreExecutionStats {
 
 /// Execution phase statistics (runtime performance).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ExecutionStats {
     /// Total execution elapsed time (seconds).
     pub elapsed_s: Option<f64>,

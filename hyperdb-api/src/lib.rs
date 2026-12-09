@@ -186,7 +186,6 @@ pub mod pool;
 mod prepared;
 mod process;
 mod query_as;
-mod query_result;
 pub(crate) mod query_stats;
 mod result;
 mod row_accessor;
@@ -205,7 +204,9 @@ mod proofs;
 // so callers use exactly the version we are built against; a major bump of any
 // of them is a `hyperdb-api` major (see README, "Semver and re-exported crates").
 pub use arrow;
+pub use bytes;
 pub use chrono;
+pub use futures_core;
 pub use geo_types;
 
 pub use arrow_inserter::ArrowInserter;
@@ -256,8 +257,8 @@ pub use transaction::Transaction;
 
 // Re-export types from hyperdb-api-core's types layer.
 pub use hyperdb_api_core::types::{
-    Date, Geography, Interval, Nullability, Numeric, OffsetTimestamp, Oid, SqlType, Time,
-    Timestamp, Type,
+    ChronoConversionError, Date, Geography, GeographyBinaryFormat, GeographyFormat, Interval,
+    Nullability, Numeric, OffsetTimestamp, Oid, SqlType, Time, Timestamp, Type,
 };
 
 /// Error type for geography conversions (WKT parsing, WKB encoding and decoding).
@@ -275,7 +276,7 @@ pub mod grpc {
     //! 1. **Unified Connection** (recommended): Use `Connection::connect()` with an
     //!    `https://` or `http://` URL - transport is auto-detected.
     //!
-    //! 2. **Direct gRPC**: Use `GrpcConnection` or `GrpcConnectionAsync` for
+    //! 2. **Direct gRPC**: Use `GrpcConnection` or `AsyncGrpcConnection` for
     //!    explicit gRPC access with full control over transfer modes and async.
     //!
     //! # Transfer Modes
@@ -285,7 +286,7 @@ pub mod grpc {
     //! - `TransferMode::Adaptive` - First chunk inline, rest streamed (default, recommended)
 
     // Re-export connection types from grpc_connection module
-    pub use crate::grpc_connection::{GrpcConnection, GrpcConnectionAsync};
+    pub use crate::grpc_connection::{AsyncGrpcConnection, GrpcConnection};
 
     // Configuration and result types. The raw core clients (`GrpcClient`,
     // `GrpcClientSync`) and `GrpcError` are deliberately not re-exported: they

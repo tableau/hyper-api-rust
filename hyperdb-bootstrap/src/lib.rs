@@ -27,11 +27,11 @@
 //! TOML file.
 
 /// HTTP (via `curl`) download of release archives + SHA-256 verification.
-pub mod download;
+pub(crate) mod download;
 /// Error types returned by the crate.
 pub mod error;
 /// ZIP archive extraction of the `hyperd` binary and its shared libraries.
-pub mod extract;
+pub(crate) mod extract;
 /// High-level `install` entry point and its configuration types.
 pub mod install;
 /// Supported host platforms (macOS arm64/x86_64, Linux x86_64/arm64, Windows x86_64).
@@ -39,7 +39,7 @@ pub mod platform;
 /// Pinned-release metadata loaded from `hyperd-version.toml`.
 pub mod release;
 /// URL construction for the PyPI wheel download endpoint.
-pub mod url;
+pub(crate) mod url;
 /// Reachability and digest checks for each platform of a pinned release.
 pub mod verify;
 

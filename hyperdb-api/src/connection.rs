@@ -224,7 +224,8 @@ impl Connection {
 
         let config = hyperdb_api_core::client::Config::new().with_user("tableau_internal_user");
 
-        let client = hyperdb_api_core::client::Client::connect_endpoint(endpoint, &config)?;
+        let client = hyperdb_api_core::client::Client::connect_endpoint(endpoint, &config)
+            .map_err(Error::from_core)?;
 
         let conn = Connection::from_client(client, db_path_str.clone());
 
@@ -259,7 +260,6 @@ impl Connection {
     ///
     /// This is useful when you need to set authentication, timeouts, or
     /// other advanced options before connecting.
-    #[must_use]
     pub fn builder(endpoint: &str) -> crate::ConnectionBuilder {
         crate::ConnectionBuilder::new(endpoint)
     }
@@ -485,7 +485,8 @@ impl Connection {
             Transport::Tcp(tcp) => {
                 let stream = tcp
                     .client
-                    .query_streaming(query, DEFAULT_BINARY_CHUNK_SIZE)?;
+                    .query_streaming(query, DEFAULT_BINARY_CHUNK_SIZE)
+                    .map_err(Error::from_core)?;
                 Ok(Rowset::new(stream))
             }
             Transport::Grpc(grpc) => {
@@ -500,8 +501,11 @@ impl Connection {
                 // `ChunkSource`. The stream keeps the channel and runtime
                 // alive via refcounted handles inside `GrpcChunkStreamSync`.
                 let mut client =
-                    hyperdb_api_core::client::grpc::GrpcClientSync::connect(grpc.config.clone())?;
-                let stream = client.execute_query_stream(query)?;
+                    hyperdb_api_core::client::grpc::GrpcClientSync::connect(grpc.config.clone())
+                        .map_err(Error::from_core)?;
+                let stream = client
+                    .execute_query_stream(query)
+                    .map_err(Error::from_core)?;
                 let source = Box::new(crate::grpc_connection::GrpcChunkStreamSource::new(stream));
                 let arrow_rowset = crate::arrow_result::ArrowRowset::from_stream(source)?;
                 Ok(Rowset::from_arrow(arrow_rowset))
@@ -1302,14 +1306,18 @@ impl Connection {
             }
         };
         let oids: Vec<crate::Oid> = params.iter().map(|p| p.sql_oid()).collect();
-        let stmt = client.prepare_typed(query, &oids)?;
+        let stmt = client
+            .prepare_typed(query, &oids)
+            .map_err(Error::from_core)?;
         let (encoded, formats) = crate::prepared::encode_params(params);
-        let stream = client.execute_streaming_with_formats(
-            &stmt,
-            encoded,
-            &formats,
-            crate::result::DEFAULT_BINARY_CHUNK_SIZE,
-        )?;
+        let stream = client
+            .execute_streaming_with_formats(
+                &stmt,
+                encoded,
+                &formats,
+                crate::result::DEFAULT_BINARY_CHUNK_SIZE,
+            )
+            .map_err(Error::from_core)?;
         Ok(Rowset::from_prepared(stream).with_statement_guard(stmt))
     }
 
@@ -1357,9 +1365,13 @@ impl Connection {
             }
         };
         let oids: Vec<crate::Oid> = params.iter().map(|p| p.sql_oid()).collect();
-        let stmt = client.prepare_typed(query, &oids)?;
+        let stmt = client
+            .prepare_typed(query, &oids)
+            .map_err(Error::from_core)?;
         let (encoded, formats) = crate::prepared::encode_params(params);
-        Ok(client.execute_no_result_with_formats(&stmt, encoded, &formats)?)
+        client
+            .execute_no_result_with_formats(&stmt, encoded, &formats)
+            .map_err(Error::from_core)
     }
 
     /// Executes multiple SQL statements in a single call.
@@ -1861,7 +1873,9 @@ impl Connection {
                 ));
             }
         };
-        let inner = client.prepare_typed(query, param_types)?;
+        let inner = client
+            .prepare_typed(query, param_types)
+            .map_err(Error::from_core)?;
         crate::PreparedStatement::new(self, inner)
     }
 
@@ -1997,7 +2011,7 @@ impl Connection {
     ///   cancel-request connection to the server fails.
     pub fn cancel(&self) -> Result<()> {
         match &self.transport {
-            Transport::Tcp(tcp) => tcp.client.cancel().map_err(Error::from),
+            Transport::Tcp(tcp) => tcp.client.cancel().map_err(Error::from_core),
             Transport::Grpc(_) => Err(Error::feature_not_supported(
                 "Query cancellation is not yet supported for gRPC connections.",
             )),

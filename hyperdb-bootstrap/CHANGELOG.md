@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Added `#[non_exhaustive]` to `Platform`, `Error`, `VersionSource`, `DigestStatus`, `InstallOptions`, `InstalledHyperd`, `PinnedRelease`, and `VerifyOutcome`.
+- **Breaking:** `Error::TomlParse` and `Error::Zip` now carry `String` instead of `toml::de::Error` / `zip::result::ZipError` so `toml` and `zip` major bumps do not leak into the public API.
+- **Breaking:** Restricted internal helper modules (`download`, `extract`, `url`) to `pub(crate)`.
+
 ### Added
 
 - **`Platform::LinuxArm64` (`linux-arm64`, `aarch64-unknown-linux-gnu`).**

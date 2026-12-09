@@ -2193,7 +2193,7 @@ mod geo_impl {
     }
 }
 
-pub use geo_impl::GeoError;
+pub use geo_impl::{GeoError, GeographyFormat};
 
 #[cfg(test)]
 mod tests {

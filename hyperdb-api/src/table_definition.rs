@@ -13,6 +13,7 @@ use hyperdb_api_core::types::{Nullability, SqlType};
 /// This enum controls whether a table is permanent (persisted to disk) or
 /// temporary (only available in the current session).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Persistence {
     /// Permanent: The table is persisted to disk and survives session restarts.
     #[default]
@@ -164,7 +165,7 @@ impl ColumnDefinition {
     ///
     /// ```
     /// use hyperdb_api::ColumnDefinition;
-    /// use hyperdb_api_core::types::{SqlType, Nullability};
+    /// use hyperdb_api::{SqlType, Nullability};
     ///
     /// let col = ColumnDefinition::with_sql_type("id", SqlType::int(), Nullability::NotNullable);
     /// assert_eq!(col.name, "id");
@@ -192,7 +193,7 @@ impl ColumnDefinition {
     ///
     /// ```
     /// use hyperdb_api::ColumnDefinition;
-    /// use hyperdb_api_core::types::{SqlType, Nullability};
+    /// use hyperdb_api::{SqlType, Nullability};
     ///
     /// let col = ColumnDefinition::with_collation("name", SqlType::text(), "en_US", Nullability::Nullable);
     /// assert_eq!(col.collation(), Some("en_US"));
@@ -302,7 +303,7 @@ impl ColumnDefinition {
 ///
 /// ```
 /// use hyperdb_api::{TableDefinition, Result};
-/// use hyperdb_api_core::types::{SqlType, Nullability};
+/// use hyperdb_api::{SqlType, Nullability};
 ///
 /// # fn main() -> Result<()> {
 /// let table = TableDefinition::new("users")
@@ -371,7 +372,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::{TableDefinition, TableName};
-    /// use hyperdb_api_core::types::{SqlType, Nullability};
+    /// use hyperdb_api::{SqlType, Nullability};
     ///
     /// // First create a validated TableName
     /// let table_name = TableName::try_new("users")?
@@ -419,7 +420,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::TableDefinition;
-    /// use hyperdb_api_core::types::{SqlType, Nullability};
+    /// use hyperdb_api::{SqlType, Nullability};
     ///
     /// let table = TableDefinition::new("Extract")
     ///     .with_schema("Extract")
@@ -442,7 +443,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::{TableDefinition, Persistence};
-    /// use hyperdb_api_core::types::SqlType;
+    /// use hyperdb_api::SqlType;
     ///
     /// let temp_table = TableDefinition::new("temp_data")
     ///     .with_persistence(Persistence::Temporary)
@@ -489,7 +490,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::TableDefinition;
-    /// use hyperdb_api_core::types::SqlType;
+    /// use hyperdb_api::SqlType;
     ///
     /// let table = TableDefinition::new("products")
     ///     .add_nullable_column("name", SqlType::text())
@@ -510,7 +511,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::TableDefinition;
-    /// use hyperdb_api_core::types::SqlType;
+    /// use hyperdb_api::SqlType;
     ///
     /// let table = TableDefinition::new("products")
     ///     .add_required_column("id", SqlType::int())
@@ -554,7 +555,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::TableDefinition;
-    /// use hyperdb_api_core::types::SqlType;
+    /// use hyperdb_api::SqlType;
     ///
     /// let table = TableDefinition::new("products")
     ///     .add_nullable_column_with_collation("name", SqlType::text(), "en_US");
@@ -580,7 +581,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::TableDefinition;
-    /// use hyperdb_api_core::types::SqlType;
+    /// use hyperdb_api::SqlType;
     ///
     /// let table = TableDefinition::new("products")
     ///     .add_required_column_with_collation("name", SqlType::text(), "en_US");
@@ -834,7 +835,7 @@ impl TableDefinition {
     ///
     /// ```
     /// use hyperdb_api::{TableDefinition, Result};
-    /// use hyperdb_api_core::types::{SqlType, Nullability};
+    /// use hyperdb_api::{SqlType, Nullability};
     ///
     /// # fn main() -> Result<()> {
     /// let table = TableDefinition::new("users")

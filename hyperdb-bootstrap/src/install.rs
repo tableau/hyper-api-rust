@@ -27,6 +27,7 @@ pub const DEFAULT_DEST_ROOT: &str = ".hyperd";
 /// The default is [`VersionSource::Builtin`], which uses the pin baked into
 /// the crate at compile time. Other variants override that pin.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub enum VersionSource {
     /// Use the release baked into the crate at compile time.
     #[default]
@@ -39,6 +40,7 @@ pub enum VersionSource {
 
 /// Configuration passed to [`install`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct InstallOptions {
     /// Root directory under which `<version>/` and `current/` are created.
     pub dest_root: PathBuf,
@@ -64,6 +66,7 @@ impl Default for InstallOptions {
 
 /// Result of a successful [`install`] call.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct InstalledHyperd {
     /// Absolute or relative path to the installed `hyperd` executable.
     /// Always under `<dest_root>/current/`.

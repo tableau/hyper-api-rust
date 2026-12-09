@@ -32,7 +32,7 @@ const HASH_CHUNK: usize = 64 * 1024;
 /// - [`Error::CurlFailed`] if `curl` exits with a non-zero status.
 /// - [`Error::ChecksumMismatch`] if `expected_sha256` is supplied and the
 ///   digest of the downloaded bytes differs.
-pub fn download_and_verify(
+pub(crate) fn download_and_verify(
     url: &str,
     expected_sha256: Option<&str>,
     dest: &Path,

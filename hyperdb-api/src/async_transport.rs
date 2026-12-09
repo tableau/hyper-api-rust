@@ -70,7 +70,9 @@ impl AsyncTransport {
             .with_host(host)
             .with_port(port)
             .with_user("tableau_internal_user"); // Default user like sync Connection
-        let client = hyperdb_api_core::client::AsyncClient::connect(&config).await?;
+        let client = hyperdb_api_core::client::AsyncClient::connect(&config)
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncTransport::Tcp(AsyncTcpTransport { client }))
     }
 
@@ -78,7 +80,9 @@ impl AsyncTransport {
     pub(crate) async fn connect_grpc(
         config: hyperdb_api_core::client::grpc::GrpcConfig,
     ) -> Result<Self> {
-        let client = hyperdb_api_core::client::grpc::GrpcClient::connect(config.clone()).await?;
+        let client = hyperdb_api_core::client::grpc::GrpcClient::connect(config.clone())
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncTransport::Grpc(Box::new(AsyncGrpcTransport {
             client,
             config,
@@ -132,8 +136,9 @@ impl AsyncTransport {
         };
 
         let config = hyperdb_api_core::client::Config::new().with_user("tableau_internal_user");
-        let client =
-            hyperdb_api_core::client::AsyncClient::connect_unix(&socket_path, &config).await?;
+        let client = hyperdb_api_core::client::AsyncClient::connect_unix(&socket_path, &config)
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncTransport::Tcp(AsyncTcpTransport { client }))
     }
 
@@ -159,15 +164,16 @@ impl AsyncTransport {
         };
 
         let config = hyperdb_api_core::client::Config::new().with_user("tableau_internal_user");
-        let client =
-            hyperdb_api_core::client::AsyncClient::connect_named_pipe(&pipe_path, &config).await?;
+        let client = hyperdb_api_core::client::AsyncClient::connect_named_pipe(&pipe_path, &config)
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncTransport::Tcp(AsyncTcpTransport { client }))
     }
 
     /// Execute a command (DDL/DML) - returns affected row count (async).
     pub(crate) async fn execute_command(&self, sql: &str) -> Result<u64> {
         match self {
-            AsyncTransport::Tcp(tcp) => Ok(tcp.client.exec(sql).await?),
+            AsyncTransport::Tcp(tcp) => tcp.client.exec(sql).await.map_err(Error::from_core),
             AsyncTransport::Grpc(_) => Err(Error::feature_not_supported(
                 "gRPC transport is read-only. Write operations (INSERT, UPDATE, DELETE, DDL) \
                  are not yet supported over gRPC. Use a TCP connection for write operations.",
@@ -184,7 +190,11 @@ impl AsyncTransport {
         match self {
             AsyncTransport::Tcp(tcp) => {
                 let copy_sql = format!("COPY ({sql}) TO STDOUT WITH (FORMAT ARROWSTREAM)");
-                let bytes = tcp.client.copy_out(&copy_sql).await?;
+                let bytes = tcp
+                    .client
+                    .copy_out(&copy_sql)
+                    .await
+                    .map_err(Error::from_core)?;
                 Ok(bytes::Bytes::from(bytes))
             }
             AsyncTransport::Grpc(grpc) => {
@@ -193,8 +203,12 @@ impl AsyncTransport {
                 // config clone is cheap (Arc inside).
                 let mut client =
                     hyperdb_api_core::client::grpc::GrpcClient::connect(grpc.config.clone())
-                        .await?;
-                Ok(client.execute_query_to_arrow(sql).await?)
+                        .await
+                        .map_err(Error::from_core)?;
+                client
+                    .execute_query_to_arrow(sql)
+                    .await
+                    .map_err(Error::from_core)
             }
         }
     }
@@ -213,7 +227,8 @@ impl AsyncTransport {
                 let stream = tcp
                     .client
                     .query_streaming(sql, DEFAULT_BINARY_CHUNK_SIZE)
-                    .await?;
+                    .await
+                    .map_err(Error::from_core)?;
                 Ok(AsyncRowset::new(stream))
             }
             AsyncTransport::Grpc(grpc) => {
@@ -223,8 +238,12 @@ impl AsyncTransport {
                 // (Arc inside).
                 let mut client =
                     hyperdb_api_core::client::grpc::GrpcClient::connect(grpc.config.clone())
-                        .await?;
-                let ipc_bytes = client.execute_query_to_arrow(sql).await?;
+                        .await
+                        .map_err(Error::from_core)?;
+                let ipc_bytes = client
+                    .execute_query_to_arrow(sql)
+                    .await
+                    .map_err(Error::from_core)?;
                 let arrow_rowset = ArrowRowset::from_bytes(ipc_bytes)?;
                 Ok(AsyncRowset::from_arrow(arrow_rowset))
             }
@@ -234,10 +253,7 @@ impl AsyncTransport {
     /// Cancel the currently running query (async).
     pub(crate) async fn cancel(&self) -> Result<()> {
         match self {
-            AsyncTransport::Tcp(tcp) => {
-                tcp.client.cancel().await?;
-                Ok(())
-            }
+            AsyncTransport::Tcp(tcp) => tcp.client.cancel().await.map_err(Error::from_core),
             AsyncTransport::Grpc(_) => {
                 // gRPC cancellation would be handled differently
                 Err(Error::feature_not_supported(
@@ -250,10 +266,7 @@ impl AsyncTransport {
     /// Close the transport (async).
     pub(crate) async fn close(self) -> Result<()> {
         match self {
-            AsyncTransport::Tcp(tcp) => {
-                tcp.client.close().await?;
-                Ok(())
-            }
+            AsyncTransport::Tcp(tcp) => tcp.client.close().await.map_err(Error::from_core),
             AsyncTransport::Grpc(_) => {
                 // gRPC client doesn't need explicit close
                 Ok(())

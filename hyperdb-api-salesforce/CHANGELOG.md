@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Added `#[non_exhaustive]` to `SalesforceAuthError` and `OAuthToken`, encapsulated `AuthMode` as an opaque struct with its constructors (`AuthMode::password`, `AuthMode::private_key`, `AuthMode::refresh_token`), restricted `OAuthToken::from_response` and `DataCloudToken::from_response` to `pub(crate)`, and removed the public `From<...>` impls on `SalesforceAuthError` for third-party error types.
+
 ### Security
 
 - **Secrets no longer appear in `Debug` output or debug logs.**

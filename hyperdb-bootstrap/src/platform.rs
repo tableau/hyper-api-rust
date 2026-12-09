@@ -14,6 +14,7 @@ use crate::Error;
 /// The variant names encode both OS and architecture and map 1:1 to the
 /// slugs used in the release URL structure and in `hyperd-version.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 #[serde(rename_all = "kebab-case")]
 pub enum Platform {
     /// Apple Silicon macOS (`aarch64-apple-darwin`).

@@ -122,12 +122,14 @@ impl<'conn> PreparedStatement<'conn> {
     pub fn query<'stmt>(&'stmt self, params: &[&dyn ToSqlParam]) -> Result<Rowset<'stmt>> {
         let (encoded, formats) = encode_params(params);
         let client = tcp_client(self.connection)?;
-        let stream = client.execute_streaming_with_formats(
-            &self.inner,
-            encoded,
-            &formats,
-            crate::result::DEFAULT_BINARY_CHUNK_SIZE,
-        )?;
+        let stream = client
+            .execute_streaming_with_formats(
+                &self.inner,
+                encoded,
+                &formats,
+                crate::result::DEFAULT_BINARY_CHUNK_SIZE,
+            )
+            .map_err(Error::from_core)?;
         Ok(Rowset::from_prepared(stream))
     }
 
@@ -143,7 +145,9 @@ impl<'conn> PreparedStatement<'conn> {
     pub fn execute(&self, params: &[&dyn ToSqlParam]) -> Result<u64> {
         let (encoded, formats) = encode_params(params);
         let client = tcp_client(self.connection)?;
-        Ok(client.execute_no_result_with_formats(&self.inner, encoded, &formats)?)
+        client
+            .execute_no_result_with_formats(&self.inner, encoded, &formats)
+            .map_err(Error::from_core)
     }
 
     /// Fetches exactly one row; errors if the result is empty.

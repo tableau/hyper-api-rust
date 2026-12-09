@@ -28,6 +28,7 @@ use crate::error::Result;
 /// # }
 /// ```
 #[derive(Debug)]
+#[must_use]
 pub struct Transaction<'conn> {
     connection: &'conn mut Connection,
     completed: bool,

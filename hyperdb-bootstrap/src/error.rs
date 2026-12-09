@@ -12,6 +12,7 @@ use thiserror::Error;
 /// construction, `curl` fetching, TOML parsing, archive extraction, and
 /// checksum verification.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The host (`os` / `arch` combination) has no published `hyperd` build.
     #[error("unsupported platform: os={os} arch={arch}")]
@@ -66,7 +67,7 @@ pub enum Error {
 
     /// The `hyperd-version.toml` file could not be parsed.
     #[error("failed to parse version TOML: {0}")]
-    TomlParse(#[source] toml::de::Error),
+    TomlParse(String),
 
     /// The release `version` is not a plain version string. It is used as a
     /// directory name that [`install`](crate::install()) may delete and
@@ -78,7 +79,7 @@ pub enum Error {
 
     /// The downloaded ZIP archive was malformed or could not be extracted.
     #[error("zip error: {0}")]
-    Zip(#[source] zip::result::ZipError),
+    Zip(String),
 
     /// The archive did not contain a recognizable `hyperd` executable.
     #[error("hyperd executable not found in extracted archive")]

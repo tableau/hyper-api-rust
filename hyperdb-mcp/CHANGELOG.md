@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** Removed the deprecated `--workspace` CLI flag alias (use `--persistent-db`) and the deprecated `table_catalog::ensure_exists_in_database` function (use `ensure_exists_in`).
+- Ephemeral and log directories created by `hyperdb-mcp` now use `ensure_owner_only_dir` (`0700` on Unix / protected DACL on Windows).
 - **The shared engine's password and the SCRAM verifier intermediates are
   zeroized.** `EnginePassword` wipes its buffer on drop (clones included), and
   the raw random bytes, salted password, client key, stored key and server key

@@ -9,8 +9,8 @@ mod common;
 use common::{TestConnection, test_hyper_params, test_result_path};
 
 use hyperdb_api::{
-    AsyncConnection, AsyncInserter, Catalog, ColumnMapping, CreateMode, HyperProcess, Inserter,
-    SqlType, Table, TableDefinition,
+    ArrowInserter, AsyncArrowInserter, AsyncConnection, AsyncInserter, Catalog, ColumnMapping,
+    CreateMode, HyperProcess, Inserter, SqlType, Table, TableDefinition,
 };
 use hyperdb_api_derive::Table;
 
@@ -114,4 +114,94 @@ fn derive_table_create_sql_quotes_reserved_words() {
         .execute_command(Reserved::CREATE_SQL)
         .expect("derive CREATE_SQL with reserved names must parse");
     assert_eq!(count(&test, "group"), 0);
+}
+
+#[test]
+fn arrow_inserter_into_reserved_word_table() {
+    use std::sync::Arc;
+
+    let test = TestConnection::new().expect("connection");
+    let def = TableDefinition::new("order")
+        .add_required_column("group", SqlType::int())
+        .add_nullable_column("user", SqlType::text());
+    Catalog::new(&test.connection)
+        .create_table(&def)
+        .expect("create");
+
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+        arrow::datatypes::Field::new("group", arrow::datatypes::DataType::Int32, false),
+        arrow::datatypes::Field::new("user", arrow::datatypes::DataType::Utf8, true),
+    ]));
+    let batch = arrow::record_batch::RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(arrow::array::Int32Array::from(vec![10, 20])),
+            Arc::new(arrow::array::StringArray::from(vec![Some("a"), Some("b")])),
+        ],
+    )
+    .expect("batch");
+
+    let mut ins = ArrowInserter::new(&test.connection, &def).expect("arrow inserter");
+    ins.insert_batch(&batch).expect("insert_batch");
+    assert_eq!(ins.execute().expect("execute"), 2);
+    assert_eq!(count(&test, "order"), 2);
+
+    test.connection
+        .execute_command(&def.to_drop_sql(true))
+        .expect("drop");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn async_arrow_inserter_into_reserved_word_table() {
+    use std::sync::Arc;
+
+    let name = "reserved_word_async_arrow";
+    let db_path = test_result_path(name, "hyper").expect("path");
+    let params = test_hyper_params(name).expect("params");
+    let hyper = HyperProcess::new(None, Some(&params)).expect("hyperd");
+    let endpoint = hyper.require_endpoint().expect("endpoint").to_string();
+    let conn = AsyncConnection::connect(
+        &endpoint,
+        db_path.to_str().expect("utf8"),
+        CreateMode::CreateAndReplace,
+    )
+    .await
+    .expect("connect");
+
+    let def = TableDefinition::new("select")
+        .add_required_column("group", SqlType::int())
+        .add_nullable_column("user", SqlType::text());
+    conn.execute_command(&def.to_create_sql(true).expect("ddl"))
+        .await
+        .expect("create");
+
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+        arrow::datatypes::Field::new("group", arrow::datatypes::DataType::Int32, false),
+        arrow::datatypes::Field::new("user", arrow::datatypes::DataType::Utf8, true),
+    ]));
+    let batch = arrow::record_batch::RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(arrow::array::Int32Array::from(vec![30])),
+            Arc::new(arrow::array::StringArray::from(vec![Some("c")])),
+        ],
+    )
+    .expect("batch");
+
+    let mut ipc_buf = Vec::new();
+    {
+        let mut writer =
+            arrow::ipc::writer::StreamWriter::try_new(&mut ipc_buf, batch.schema().as_ref())
+                .expect("stream writer");
+        writer.write(&batch).expect("write");
+        writer.finish().expect("finish");
+    }
+
+    let mut ins = AsyncArrowInserter::new(&conn, &def).expect("async arrow inserter");
+    ins.insert_data(&ipc_buf).await.expect("insert_data");
+    assert_eq!(ins.execute().await.expect("execute"), 1);
+
+    conn.execute_command(&def.to_drop_sql(true))
+        .await
+        .expect("drop");
 }

@@ -102,6 +102,7 @@ enum InsertMode {
 ///     Ok(())
 /// }
 /// ```
+#[must_use]
 pub struct ArrowInserter<'conn> {
     connection: &'conn Connection,
     table_name: String,
@@ -254,7 +255,6 @@ impl<'conn> ArrowInserter<'conn> {
     /// # Ok(())
     /// # }
     /// ```
-    #[must_use]
     pub fn with_flush_threshold(mut self, threshold: usize) -> Self {
         self.flush_threshold = threshold;
         self
@@ -319,7 +319,9 @@ impl<'conn> ArrowInserter<'conn> {
         self.ensure_writer()?;
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(arrow_ipc_data)?;
+            writer
+                .send_direct(arrow_ipc_data)
+                .map_err(Error::from_core)?;
         }
         self.buffered_bytes += arrow_ipc_data.len();
         self.maybe_flush()?;
@@ -402,7 +404,9 @@ impl<'conn> ArrowInserter<'conn> {
         }
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(arrow_batch_data)?;
+            writer
+                .send_direct(arrow_batch_data)
+                .map_err(Error::from_core)?;
         }
         self.buffered_bytes += arrow_batch_data.len();
         self.maybe_flush()?;
@@ -460,7 +464,7 @@ impl<'conn> ArrowInserter<'conn> {
         self.ensure_writer()?;
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(data)?;
+            writer.send_direct(data).map_err(Error::from_core)?;
         }
         self.buffered_bytes += data.len();
         self.maybe_flush()?;
@@ -509,7 +513,7 @@ impl<'conn> ArrowInserter<'conn> {
             if !buf.is_empty()
                 && let Some(ref mut writer) = self.writer
             {
-                writer.send_direct(&buf)?;
+                writer.send_direct(&buf).map_err(Error::from_core)?;
             }
         }
 
@@ -518,7 +522,7 @@ impl<'conn> ArrowInserter<'conn> {
             return Ok(0);
         };
 
-        let rows = writer.finish()?;
+        let rows = writer.finish().map_err(Error::from_core)?;
 
         let duration_ms = u64::try_from(self.start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
         info!(
@@ -686,7 +690,7 @@ impl<'conn> ArrowInserter<'conn> {
         // heap allocation so the next StreamWriter write avoids reallocation.
         let len = buf.len();
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(buf)?;
+            writer.send_direct(buf).map_err(Error::from_core)?;
         }
         buf.clear();
 
@@ -741,11 +745,13 @@ impl<'conn> ArrowInserter<'conn> {
                 .iter()
                 .map(std::string::String::as_str)
                 .collect();
-            let mut writer = client.copy_in_with_format(
-                &self.table_name,
-                &columns,
-                DataFormat::ArrowStream.as_sql_str(),
-            )?;
+            let mut writer = client
+                .copy_in_with_format(
+                    &self.table_name,
+                    &columns,
+                    DataFormat::ArrowStream.as_sql_str(),
+                )
+                .map_err(Error::from_core)?;
             // Pre-allocate buffer to avoid reallocations during bulk insert
             writer.reserve_buffer(self.flush_threshold + 1024 * 1024);
             self.writer = Some(writer);
@@ -760,7 +766,7 @@ impl<'conn> ArrowInserter<'conn> {
     fn maybe_flush(&mut self) -> Result<()> {
         if self.buffered_bytes >= self.flush_threshold {
             if let Some(ref mut writer) = self.writer {
-                writer.flush_stream()?;
+                writer.flush_stream().map_err(Error::from_core)?;
             }
             debug!(
                 target: "hyperdb_api",

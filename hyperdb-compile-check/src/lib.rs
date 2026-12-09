@@ -23,11 +23,17 @@
 //! adding `hyperdb-api` as a direct dep of `hyperdb-api-derive` (which
 //! `hyperdb-api` already depends on).
 
+#[doc(hidden)]
 pub mod db;
+#[doc(hidden)]
 pub mod diagnostic;
+#[doc(hidden)]
 pub mod dry_run;
+#[doc(hidden)]
 pub mod error_extract;
+#[doc(hidden)]
 pub mod registry;
+#[doc(hidden)]
 pub mod validate;
 
 pub use db::CompileTimeDb;

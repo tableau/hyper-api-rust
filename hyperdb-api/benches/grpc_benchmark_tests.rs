@@ -226,7 +226,7 @@ fn benchmark_all_modes_all_scales() -> Result<()> {
     // Start Hyper with gRPC
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     // Note: grpc_threads is automatically set by HyperProcess
     let hyper = HyperProcess::new(None, Some(&params))?;
     let grpc_url = hyper.grpc_url().unwrap();
@@ -321,7 +321,7 @@ fn benchmark_100m_complex() -> Result<()> {
     // Start Hyper with gRPC
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     // Note: grpc_threads is automatically set by HyperProcess
     let hyper = HyperProcess::new(None, Some(&params))?;
     let grpc_url = hyper.grpc_url().unwrap();
@@ -387,7 +387,7 @@ fn benchmark_quick() -> Result<()> {
     // Start Hyper with gRPC
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     // Note: grpc_threads is automatically set by HyperProcess
     let hyper = HyperProcess::new(None, Some(&params))?;
     let grpc_url = hyper.grpc_url().unwrap();

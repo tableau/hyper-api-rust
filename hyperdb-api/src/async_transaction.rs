@@ -29,6 +29,7 @@ use crate::result::{Row, RowValue};
 /// # }
 /// ```
 #[derive(Debug)]
+#[must_use]
 pub struct AsyncTransaction<'conn> {
     connection: &'conn mut AsyncConnection,
     completed: bool,

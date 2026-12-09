@@ -104,12 +104,10 @@ fn run_download(args: DownloadArgs) -> Result<()> {
         .dest
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DEST_ROOT));
 
-    let opts = InstallOptions {
-        dest_root,
-        version_source,
-        platform: None,
-        force: args.force,
-    };
+    let mut opts = InstallOptions::default();
+    opts.dest_root = dest_root;
+    opts.version_source = version_source;
+    opts.force = args.force;
     let installed = install(opts).context("installing hyperd failed")?;
     print_installed(&installed);
     Ok(())
@@ -130,11 +128,9 @@ fn pick_version_source(args: &DownloadArgs) -> Result<VersionSource> {
         // release that publishes an arm64 wheel (0.0.19484 onward), so an
         // ad-hoc version override does not also need to restate them. Drop the
         // digests: they are specific to the pinned version's files.
-        let release = PinnedRelease {
-            version: v.clone(),
-            wheel_tag: PinnedRelease::builtin().wheel_tag,
-            sha256: std::collections::HashMap::default(),
-        };
+        let mut release = PinnedRelease::builtin();
+        release.version.clone_from(v);
+        release.sha256.clear();
         return Ok(VersionSource::Explicit(release));
     }
     if let Some(path) = &args.version_file {

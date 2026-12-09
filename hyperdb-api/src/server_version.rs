@@ -29,7 +29,7 @@ use std::fmt;
 ///
 /// Versions are compared lexicographically by (major, minor, patch).
 /// The `suffix` field is ignored for comparison and ordering.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ServerVersion {
     major: u32,
     minor: u32,
@@ -146,6 +146,14 @@ impl ServerVersion {
         &self.raw
     }
 }
+
+impl PartialEq for ServerVersion {
+    fn eq(&self, other: &Self) -> bool {
+        (self.major, self.minor, self.patch) == (other.major, other.minor, other.patch)
+    }
+}
+
+impl Eq for ServerVersion {}
 
 impl PartialOrd for ServerVersion {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -269,10 +277,31 @@ mod tests {
     fn test_comparison_ignores_suffix() {
         let v1 = ServerVersion::parse("1.2.3").unwrap();
         let v2 = ServerVersion::parse("1.2.3-beta1").unwrap();
-        // PartialEq compares all fields, but Ord ignores suffix
+        // Both Eq and Ord compare only (major, minor, patch), ignoring suffix/raw
+        assert_eq!(v1, v2);
         assert_eq!(v1.cmp(&v2), std::cmp::Ordering::Equal);
         assert!(v1 >= v2);
         assert!(v2 >= v1);
+        assert_eq!(v1.suffix(), None);
+        assert_eq!(v2.suffix(), Some("-beta1"));
+        assert_ne!(v1.raw(), v2.raw());
+    }
+
+    #[test]
+    fn test_eq_ord_consistency_and_btreeset() {
+        use std::collections::BTreeSet;
+
+        let plain = ServerVersion::parse("1.2.3").unwrap();
+        let prefixed = ServerVersion::parse("v1.2.3").unwrap();
+        assert_eq!(plain, prefixed);
+        assert_eq!(plain.raw(), "1.2.3");
+        assert_eq!(prefixed.raw(), "v1.2.3");
+
+        let mut set = BTreeSet::new();
+        set.insert(plain.clone());
+        assert!(set.contains(&prefixed));
+        assert!(set.contains(&ServerVersion::parse("1.2.3-rc1").unwrap()));
+        assert!(!set.contains(&ServerVersion::new(1, 2, 4)));
     }
 
     #[test]

@@ -41,7 +41,7 @@
 )]
 
 mod grpc_example {
-    use hyperdb_api::grpc::{GrpcConfig, GrpcConnection, GrpcConnectionAsync, TransferMode};
+    use hyperdb_api::grpc::{AsyncGrpcConnection, GrpcConfig, GrpcConnection, TransferMode};
     use hyperdb_api::{HyperProcess, ListenMode, Parameters, Result};
     use std::time::{Duration, Instant};
 
@@ -52,7 +52,7 @@ mod grpc_example {
         // Start Hyper with gRPC only mode
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 }); // Auto-assign port
+        params.set_listen_mode(ListenMode::grpc(0)); // Auto-assign port
         // Note: grpc_threads is automatically set by HyperProcess when gRPC mode is enabled
 
         println!("Starting HyperProcess with gRPC mode...");
@@ -111,7 +111,7 @@ mod grpc_example {
         // Start Hyper with both modes
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Both { grpc_port: 17484 }); // Specific port for gRPC
+        params.set_listen_mode(ListenMode::both(17484)); // Specific port for gRPC
         // Note: grpc_threads is automatically set by HyperProcess when gRPC mode is enabled
 
         println!("Starting HyperProcess with both libpq and gRPC...");
@@ -147,7 +147,7 @@ mod grpc_example {
         // Start Hyper with gRPC
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
@@ -239,7 +239,7 @@ mod grpc_example {
         // Start Hyper
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
@@ -314,13 +314,13 @@ mod grpc_example {
         // Start Hyper
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
         println!("Connecting to Hyper via gRPC (async)...");
         let config = GrpcConfig::new(&grpc_url);
-        let mut conn = GrpcConnectionAsync::connect_with_config(config).await?;
+        let mut conn = AsyncGrpcConnection::connect_with_config(config).await?;
 
         // Execute a query asynchronously
         let arrow_data = conn
@@ -345,7 +345,7 @@ mod grpc_example {
         // Start Hyper
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
@@ -374,7 +374,7 @@ mod grpc_example {
         // Start Hyper
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
@@ -412,7 +412,7 @@ mod grpc_example {
         // Start Hyper with gRPC
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 
@@ -666,7 +666,7 @@ mod grpc_example {
         // Start Hyper with gRPC
         let mut params = Parameters::new();
         params.set("log_dir", "test_results");
-        params.set_listen_mode(ListenMode::Grpc { port: 0 });
+        params.set_listen_mode(ListenMode::grpc(0));
         let hyper = HyperProcess::new(None, Some(&params))?;
         let grpc_url = hyper.grpc_url().unwrap();
 

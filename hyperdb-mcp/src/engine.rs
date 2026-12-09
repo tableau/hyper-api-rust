@@ -505,7 +505,7 @@ impl Engine {
         let seq = EPHEMERAL_SEQ.fetch_add(1, Ordering::Relaxed);
         let ephemeral_dir =
             std::env::temp_dir().join(format!("hyperdb-mcp-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&ephemeral_dir).map_err(|e| {
+        crate::daemon::state_perms::ensure_owner_only_dir(&ephemeral_dir).map_err(|e| {
             McpError::new(
                 ErrorCode::InternalError,
                 format!("Cannot create ephemeral directory: {e}"),
@@ -517,7 +517,7 @@ impl Engine {
         // operators find them in a stable location; otherwise next to the
         // ephemeral primary.
         let log_dir = resolve_log_dir(persistent_db_path.as_deref());
-        std::fs::create_dir_all(&log_dir).map_err(|e| {
+        crate::daemon::state_perms::ensure_owner_only_dir(&log_dir).map_err(|e| {
             McpError::new(
                 ErrorCode::PermissionDenied,
                 format!("Cannot create log directory {}: {e}", log_dir.display()),
@@ -739,7 +739,6 @@ impl Engine {
     /// SCRAM) on every connection, including the extra ones the watcher and
     /// `load_files` pools open; local mode and an older daemon's IPC engine
     /// have none, so the config is returned unchanged.
-    #[must_use]
     pub fn authenticate_pool(
         &self,
         config: hyperdb_api::pool::PoolConfig,

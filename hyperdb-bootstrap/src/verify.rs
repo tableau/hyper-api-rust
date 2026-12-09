@@ -38,6 +38,7 @@ const PLATFORMS: &[Platform] = &[
 
 /// Outcome of cross-checking one platform's pinned digest against PyPI.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DigestStatus {
     /// The pinned digest matches the one PyPI publishes for the wheel.
     Match,
@@ -93,6 +94,7 @@ impl fmt::Display for DigestStatus {
 
 /// Result of a single platform's probe performed by [`verify_release`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct VerifyOutcome {
     /// Platform the probe targeted.
     pub platform: Platform,

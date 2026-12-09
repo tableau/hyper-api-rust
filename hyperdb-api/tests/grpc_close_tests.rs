@@ -25,7 +25,7 @@ fn grpc_hyperd_with_db(name: &str) -> Result<(HyperProcess, String, String)> {
     }
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     let hyper = HyperProcess::new(None, Some(&params))?;
     let url = hyper.grpc_url().expect("gRPC URL");
     Ok((hyper, url, db))

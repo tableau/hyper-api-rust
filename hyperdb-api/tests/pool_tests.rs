@@ -733,3 +733,175 @@ fn sync_pool_take_frees_slot() {
     owned.execute_command("SELECT 1").unwrap();
     assert_eq!(pool.status().size, 0, "take() should free the pool slot");
 }
+
+#[test]
+fn sync_pool_deref_mut_allows_transaction() {
+    let (_hyper, endpoint) = fresh_server("pool_sync_tx").unwrap();
+    let pool = SyncPoolConfig::new(&endpoint, db_path("pool_sync_tx"))
+        .create_mode(CreateMode::CreateAndReplace)
+        .max_size(2)
+        .build();
+
+    {
+        let mut conn = pool.get().expect("get");
+        let tx = conn.transaction().expect("begin tx");
+        tx.execute_command("CREATE TABLE tx_test (id INT NOT NULL)")
+            .unwrap();
+        tx.execute_command("INSERT INTO tx_test VALUES (42)")
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let mut conn = pool.get().expect("get 2");
+    {
+        let tx = conn.transaction().expect("begin tx 2");
+        tx.execute_command("INSERT INTO tx_test VALUES (99)")
+            .unwrap();
+        tx.rollback().unwrap();
+    }
+    let count: i64 = conn
+        .execute_scalar_query::<i64>("SELECT COUNT(*) FROM tx_test")
+        .unwrap()
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn async_pool_after_connect_and_before_acquire_hooks() {
+    let (_hyper, endpoint) = fresh_server("pool_async_hooks").unwrap();
+    let connect_calls = Arc::new(AtomicUsize::new(0));
+    let acquire_calls = Arc::new(AtomicUsize::new(0));
+    let c_clone = Arc::clone(&connect_calls);
+    let a_clone = Arc::clone(&acquire_calls);
+
+    let config = PoolConfig::new(&endpoint, db_path("pool_async_hooks"))
+        .create_mode(CreateMode::CreateAndReplace)
+        .max_size(1)
+        .after_connect(move |_conn| {
+            let c = Arc::clone(&c_clone);
+            Box::pin(async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        })
+        .before_acquire(move |_conn| {
+            let a = Arc::clone(&a_clone);
+            Box::pin(async move {
+                a.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+
+    let pool = create_pool(config).expect("create_pool");
+
+    {
+        let _c1 = pool.get().await.expect("first get");
+    }
+    assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(acquire_calls.load(Ordering::SeqCst), 0);
+
+    {
+        let _c2 = pool.get().await.expect("second get");
+    }
+    assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(acquire_calls.load(Ordering::SeqCst), 1);
+
+    {
+        let _c3 = pool.get().await.expect("third get");
+    }
+    assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(acquire_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn async_pool_create_timeout_and_recycle_timeout() {
+    let (_hyper, endpoint) = fresh_server("pool_async_timeouts").unwrap();
+
+    // A generous create_timeout succeeds normally.
+    let ok_pool = create_pool(
+        PoolConfig::new(&endpoint, db_path("pool_async_timeouts"))
+            .create_mode(CreateMode::CreateAndReplace)
+            .max_size(1)
+            .create_timeout(Some(Duration::from_secs(10)))
+            .recycle_timeout(Some(Duration::from_millis(50)))
+            .recycle(RecycleStrategy::Custom(Arc::new(|_conn| {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    Ok(())
+                })
+            }))),
+    )
+    .expect("create_pool");
+
+    // First checkout creates the connection (no recycle yet).
+    {
+        let conn = ok_pool.get().await.expect("first get");
+        conn.execute_command("SELECT 1").await.unwrap();
+    }
+
+    // Second checkout runs Custom recycle which sleeps 200ms > 50ms recycle_timeout,
+    // so deadpool discards the connection and creates a fresh one.
+    let conn2 = ok_pool
+        .get()
+        .await
+        .expect("second get after recycle timeout");
+    conn2.execute_command("SELECT 1").await.unwrap();
+
+    // A 1ns create_timeout should fail when opening a connection.
+    let tiny_create_pool = create_pool(
+        PoolConfig::new(&endpoint, db_path("pool_async_timeouts_fail"))
+            .create_mode(CreateMode::CreateIfNotExists)
+            .max_size(1)
+            .create_timeout(Some(Duration::from_nanos(1))),
+    )
+    .expect("create_pool");
+    assert!(
+        tiny_create_pool.get().await.is_err(),
+        "1ns create_timeout should fail"
+    );
+}
+
+#[tokio::test]
+async fn async_pool_concurrent_tasks_share_pool() {
+    let (_hyper, endpoint) = fresh_server("pool_async_concurrent").unwrap();
+    let pool = create_pool(
+        PoolConfig::new(&endpoint, db_path("pool_async_concurrent"))
+            .create_mode(CreateMode::CreateAndReplace)
+            .max_size(4),
+    )
+    .expect("create_pool");
+
+    {
+        let conn = pool.get().await.expect("setup");
+        conn.execute_command("CREATE TABLE async_counters (id INT NOT NULL)")
+            .await
+            .unwrap();
+    }
+
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let pool = pool.clone();
+        handles.push(tokio::spawn(async move {
+            let conn = pool.get().await.expect("worker get");
+            conn.execute_command(&format!("INSERT INTO async_counters VALUES ({i})"))
+                .await
+                .expect("insert");
+        }));
+    }
+    for h in handles {
+        h.await.expect("task join");
+    }
+
+    let conn = pool.get().await.expect("final");
+    let rs = conn
+        .execute_query("SELECT COUNT(*) FROM async_counters")
+        .await
+        .unwrap();
+    let n: i64 = rs.first_row().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(n, 8, "all 8 concurrent async inserts should have landed");
+    assert!(
+        pool.status().size <= 4,
+        "pool must never exceed max_size, got {}",
+        pool.status().size
+    );
+}

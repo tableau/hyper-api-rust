@@ -20,7 +20,7 @@ use hyperdb_api::{HyperProcess, ListenMode, Parameters, Result};
 fn grpc_hyperd() -> Result<(HyperProcess, String)> {
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     let hyper = HyperProcess::new(None, Some(&params))?;
     let url = hyper
         .grpc_url()
@@ -32,7 +32,8 @@ fn grpc_hyperd() -> Result<(HyperProcess, String)> {
 /// that the chunks round-trip through a streaming `ArrowRowset` for the
 /// correct row count.
 #[test]
-fn test_grpc_stream_chunks_decode_correctly() -> Result<()> {
+fn test_grpc_stream_chunks_decode_correctly() -> std::result::Result<(), Box<dyn std::error::Error>>
+{
     let (_hyper, url) = grpc_hyperd()?;
     let config = hyperdb_api_core::client::grpc::GrpcConfig::new(&url);
     let mut client = hyperdb_api_core::client::grpc::GrpcClientSync::connect(config)?;
@@ -47,7 +48,11 @@ fn test_grpc_stream_chunks_decode_correctly() -> Result<()> {
     }
     impl hyperdb_api::ChunkSource for Counter {
         fn next_chunk(&mut self) -> hyperdb_api::Result<Option<bytes::Bytes>> {
-            match self.inner.next_chunk()? {
+            match self
+                .inner
+                .next_chunk()
+                .map_err(|e| hyperdb_api::Error::internal(e.to_string()))?
+            {
                 Some(b) => {
                     self.seen.fetch_add(1, Ordering::Relaxed);
                     Ok(Some(b))

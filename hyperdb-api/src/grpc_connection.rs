@@ -39,12 +39,12 @@
 //! # Example
 //!
 //! ```no_run
-//! use hyperdb_api::grpc::{GrpcConnection, GrpcConnectionAsync};
+//! use hyperdb_api::grpc::{GrpcConnection, AsyncGrpcConnection};
 //!
 //! // Async usage
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let mut conn = GrpcConnectionAsync::connect(
+//!     let mut conn = AsyncGrpcConnection::connect(
 //!         "http://localhost:7484",
 //!         "my_database.hyper"
 //!     ).await?;
@@ -71,7 +71,7 @@
 //! }
 //! ```
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 // Internal imports from hyperdb_api_core::client::grpc; the public re-exports live in `crate::grpc`.
 pub(crate) use hyperdb_api_core::client::grpc::{
@@ -97,7 +97,7 @@ pub(crate) use hyperdb_api_core::client::grpc::{
 ///
 /// This struct is blocking: `connect()` and `execute_query()` use an internal
 /// tokio runtime. Applications already using tokio should use the async
-/// counterpart, [`GrpcConnectionAsync`].
+/// counterpart, [`AsyncGrpcConnection`].
 #[derive(Debug)]
 pub struct GrpcConnection {
     /// The underlying gRPC client (sync wrapper)
@@ -134,7 +134,7 @@ impl GrpcConnection {
     /// (endpoint unreachable, TLS handshake failure, auth rejection).
     pub fn connect(endpoint: &str, database_path: &str) -> Result<Self> {
         let config = GrpcConfig::new(endpoint).database(database_path);
-        let client = GrpcClientSync::connect(config)?;
+        let client = GrpcClientSync::connect(config).map_err(Error::from_core)?;
 
         Ok(GrpcConnection {
             client,
@@ -166,7 +166,7 @@ impl GrpcConnection {
     /// established with the supplied configuration.
     pub fn connect_with_config(config: GrpcConfig) -> Result<Self> {
         let database = config.database_path().map(std::string::ToString::to_string);
-        let client = GrpcClientSync::connect(config)?;
+        let client = GrpcClientSync::connect(config).map_err(Error::from_core)?;
 
         Ok(GrpcConnection { client, database })
     }
@@ -194,7 +194,9 @@ impl GrpcConnection {
     /// Returns [`crate::Error::Server`] if the gRPC server rejects the query
     /// or [`crate::Error::Connection`] if the HTTP/2 channel fails mid-stream.
     pub fn execute_query_to_arrow(&mut self, sql: &str) -> Result<bytes::Bytes> {
-        Ok(self.client.execute_query_to_arrow(sql)?)
+        self.client
+            .execute_query_to_arrow(sql)
+            .map_err(Error::from_core)
     }
 
     /// Executes a SQL query and returns a structured result (blocking).
@@ -220,7 +222,7 @@ impl GrpcConnection {
     /// Returns [`crate::Error::Server`] if the gRPC server rejects the query
     /// or [`crate::Error::Connection`] if the HTTP/2 channel fails.
     pub fn execute_query(&mut self, sql: &str) -> Result<GrpcQueryResult> {
-        Ok(self.client.execute_query(sql)?)
+        self.client.execute_query(sql).map_err(Error::from_core)
     }
 
     /// Cancels an in-flight gRPC query by its `query_id` (blocking).
@@ -268,7 +270,7 @@ impl GrpcConnection {
     /// closed, network error, auth expired). An unknown or already-finished
     /// `query_id` is not an error — the server returns `Ok`.
     pub fn cancel_query(&mut self, query_id: &str) -> Result<()> {
-        Ok(self.client.cancel_query(query_id)?)
+        self.client.cancel_query(query_id).map_err(Error::from_core)
     }
 
     /// Returns the database path, if one is attached.
@@ -292,7 +294,7 @@ impl GrpcConnection {
     /// Returns [`crate::Error::Connection`] if the underlying HTTP/2 channel cannot
     /// be shut down cleanly.
     pub fn close(self) -> Result<()> {
-        Ok(self.client.close()?)
+        self.client.close().map_err(Error::from_core)
     }
 }
 
@@ -304,10 +306,10 @@ impl GrpcConnection {
 /// # Example
 ///
 /// ```no_run
-/// # use hyperdb_api::grpc::GrpcConnectionAsync;
+/// # use hyperdb_api::grpc::AsyncGrpcConnection;
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     let mut conn = GrpcConnectionAsync::connect(
+///     let mut conn = AsyncGrpcConnection::connect(
 ///         "http://localhost:7484",
 ///         "my_database.hyper"
 ///     ).await?;
@@ -317,14 +319,14 @@ impl GrpcConnection {
 /// }
 /// ```
 #[derive(Debug)]
-pub struct GrpcConnectionAsync {
+pub struct AsyncGrpcConnection {
     /// The underlying async gRPC client
     client: GrpcClient,
     /// Database path
     database: Option<String>,
 }
 
-impl GrpcConnectionAsync {
+impl AsyncGrpcConnection {
     /// Connects to a Hyper server via gRPC (async).
     ///
     /// # Arguments
@@ -338,9 +340,11 @@ impl GrpcConnectionAsync {
     /// established (endpoint unreachable, TLS handshake failure).
     pub async fn connect(endpoint: &str, database_path: &str) -> Result<Self> {
         let config = GrpcConfig::new(endpoint).database(database_path);
-        let client = GrpcClient::connect(config).await?;
+        let client = GrpcClient::connect(config)
+            .await
+            .map_err(Error::from_core)?;
 
-        Ok(GrpcConnectionAsync {
+        Ok(AsyncGrpcConnection {
             client,
             database: Some(database_path.to_string()),
         })
@@ -354,9 +358,11 @@ impl GrpcConnectionAsync {
     /// established with the supplied configuration.
     pub async fn connect_with_config(config: GrpcConfig) -> Result<Self> {
         let database = config.database_path().map(std::string::ToString::to_string);
-        let client = GrpcClient::connect(config).await?;
+        let client = GrpcClient::connect(config)
+            .await
+            .map_err(Error::from_core)?;
 
-        Ok(GrpcConnectionAsync { client, database })
+        Ok(AsyncGrpcConnection { client, database })
     }
 
     /// Executes a SQL query and returns raw Arrow IPC bytes (async).
@@ -366,7 +372,10 @@ impl GrpcConnectionAsync {
     /// Returns [`crate::Error::Server`] if the server rejects the query or
     /// [`crate::Error::Connection`] if the HTTP/2 channel fails mid-stream.
     pub async fn execute_query_to_arrow(&mut self, sql: &str) -> Result<bytes::Bytes> {
-        Ok(self.client.execute_query_to_arrow(sql).await?)
+        self.client
+            .execute_query_to_arrow(sql)
+            .await
+            .map_err(Error::from_core)
     }
 
     /// Executes a SQL query and returns a structured result (async).
@@ -376,7 +385,10 @@ impl GrpcConnectionAsync {
     /// Returns [`crate::Error::Server`] if the server rejects the query or
     /// [`crate::Error::Connection`] if the HTTP/2 channel fails.
     pub async fn execute_query(&mut self, sql: &str) -> Result<GrpcQueryResult> {
-        Ok(self.client.execute_query(sql).await?)
+        self.client
+            .execute_query(sql)
+            .await
+            .map_err(Error::from_core)
     }
 
     /// Cancels an in-flight gRPC query by its `query_id` (async).
@@ -389,8 +401,8 @@ impl GrpcConnectionAsync {
     /// # Example
     ///
     /// ```no_run
-    /// # use hyperdb_api::grpc::GrpcConnectionAsync;
-    /// # async fn example(conn: &mut GrpcConnectionAsync, query_id: &str)
+    /// # use hyperdb_api::grpc::AsyncGrpcConnection;
+    /// # async fn example(conn: &mut AsyncGrpcConnection, query_id: &str)
     /// #     -> hyperdb_api::Result<()> {
     /// conn.cancel_query(query_id).await?;
     /// # Ok(())
@@ -401,7 +413,10 @@ impl GrpcConnectionAsync {
     ///
     /// See [`GrpcConnection::cancel_query`].
     pub async fn cancel_query(&mut self, query_id: &str) -> Result<()> {
-        Ok(self.client.cancel_query(query_id).await?)
+        self.client
+            .cancel_query(query_id)
+            .await
+            .map_err(Error::from_core)
     }
 
     /// Returns the database path, if one is attached.
@@ -423,7 +438,7 @@ impl GrpcConnectionAsync {
     /// Returns [`crate::Error::Connection`] if the underlying HTTP/2 channel cannot
     /// be shut down cleanly.
     pub async fn close(self) -> Result<()> {
-        Ok(self.client.close().await?)
+        self.client.close().await.map_err(Error::from_core)
     }
 }
 
@@ -449,6 +464,6 @@ impl GrpcChunkStreamSource {
 
 impl crate::arrow_result::ChunkSource for GrpcChunkStreamSource {
     fn next_chunk(&mut self) -> crate::Result<Option<bytes::Bytes>> {
-        Ok(self.inner.next_chunk()?)
+        self.inner.next_chunk().map_err(crate::Error::from_core)
     }
 }

@@ -487,10 +487,8 @@ impl Error {
     }
 }
 
-// Internal mapping: `client::Error` → public `Error`. Both types are now
-// flat enums, so this is a variant-to-variant match. `client::Error` is
-// `#[non_exhaustive]`, so the wildcard arm is required; it routes any
-// future variant to `Internal` rather than failing the build.
+// Internal mapping: `client::Error` → public `Error`. Both types are flat
+// enums, so this is an exhaustive variant-to-variant match.
 //
 // `chain = err.to_string()` renders the inner error's `Display`, which
 // folds in the `DETAIL` suffix where one applies. We use it for tuple
@@ -508,8 +506,8 @@ impl Error {
 // (e.g. SQLSTATE 57014 `query_canceled` arrives via Cancelled and is
 // exposed structurally). Those are exactly the `client::Error` variants
 // that carry one, so nothing is dropped in transit.
-impl From<hyperdb_api_core::client::Error> for Error {
-    fn from(err: hyperdb_api_core::client::Error) -> Self {
+impl Error {
+    pub(crate) fn from_core(err: hyperdb_api_core::client::Error) -> Self {
         use hyperdb_api_core::client::Error as CoreError;
 
         let chain = err.to_string();
@@ -626,7 +624,7 @@ mod tests {
             detail: Some("Key (id)=(42) already exists.".to_string()),
             hint: Some("Choose a different key.".to_string()),
         };
-        let public: Error = core.into();
+        let public = Error::from_core(core);
         let s = public.to_string();
         // The detail text should appear exactly once in the rendered
         // string. (Once on the DETAIL line; not also inline in message.)
@@ -665,7 +663,7 @@ mod tests {
             CoreError::other("test message"),
         ] {
             let rendered = format!("{core:?}");
-            let public: Error = core.into();
+            let public = Error::from_core(core);
             // Each variant's Display must include the message text.
             assert!(
                 public.to_string().contains("test message"),
@@ -676,7 +674,7 @@ mod tests {
 
     #[test]
     fn from_client_tls_error_stays_tls() {
-        let public: Error = CoreError::tls("unknown issuer").into();
+        let public = Error::from_core(CoreError::tls("unknown issuer"));
         assert!(
             matches!(public, Error::Tls(ref m) if m == "unknown issuer"),
             "got {public:?}"

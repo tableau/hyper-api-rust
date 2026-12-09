@@ -31,10 +31,10 @@ use crate::Error;
 /// Returns [`Error::Io`] for filesystem failures, [`Error::Zip`] if the
 /// archive cannot be opened or parsed, and [`Error::HyperdNotInArchive`]
 /// if the archive does not contain a `hyperd` / `hyperd.exe` entry.
-pub fn extract_hyperd(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn extract_hyperd(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let file = File::open(zip_path)
         .map_err(|source| Error::io(format!("opening zip {}", zip_path.display()), source))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(Error::Zip)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| Error::Zip(e.to_string()))?;
 
     fs::create_dir_all(dest_dir)
         .map_err(|source| Error::io(format!("creating {}", dest_dir.display()), source))?;
@@ -43,7 +43,7 @@ pub fn extract_hyperd(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, 
     let mut found_hyperd = false;
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(Error::Zip)?;
+        let mut entry = archive.by_index(i).map_err(|e| Error::Zip(e.to_string()))?;
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };

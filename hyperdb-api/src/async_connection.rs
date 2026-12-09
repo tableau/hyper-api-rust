@@ -61,7 +61,6 @@ impl std::fmt::Debug for AsyncConnection {
 impl AsyncConnection {
     /// Returns a fluent [`AsyncConnectionBuilder`](crate::AsyncConnectionBuilder)
     /// pointed at `endpoint`.
-    #[must_use]
     pub fn builder(endpoint: &str) -> crate::AsyncConnectionBuilder {
         crate::AsyncConnectionBuilder::new(endpoint)
     }
@@ -590,7 +589,10 @@ impl AsyncConnection {
                     unreachable!()
                 }
             };
-            let stmt = client.prepare_typed(&query, &oids).await?;
+            let stmt = client
+                .prepare_typed(&query, &oids)
+                .await
+                .map_err(Error::from_core)?;
             let stream = client
                 .execute_prepared_streaming_with_formats(
                     &stmt,
@@ -598,7 +600,8 @@ impl AsyncConnection {
                     &formats,
                     crate::result::DEFAULT_BINARY_CHUNK_SIZE,
                 )
-                .await?;
+                .await
+                .map_err(Error::from_core)?;
             let mut rs = AsyncRowset::from_prepared(stream).with_statement_guard(stmt);
             // The Prepared path captures the schema at prepare time, so the
             // column-name → index map is available immediately — build it once
@@ -743,7 +746,10 @@ impl AsyncConnection {
             }
         };
         let oids: Vec<crate::Oid> = params.iter().map(|p| p.sql_oid()).collect();
-        let stmt = client.prepare_typed(query, &oids).await?;
+        let stmt = client
+            .prepare_typed(query, &oids)
+            .await
+            .map_err(Error::from_core)?;
         let (encoded, formats) = crate::async_prepared::encode_params(params);
         let stream = client
             .execute_prepared_streaming_with_formats(
@@ -752,7 +758,8 @@ impl AsyncConnection {
                 &formats,
                 crate::result::DEFAULT_BINARY_CHUNK_SIZE,
             )
-            .await?;
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncRowset::from_prepared(stream).with_statement_guard(stmt))
     }
 
@@ -782,11 +789,15 @@ impl AsyncConnection {
             }
         };
         let oids: Vec<crate::Oid> = params.iter().map(|p| p.sql_oid()).collect();
-        let stmt = client.prepare_typed(query, &oids).await?;
+        let stmt = client
+            .prepare_typed(query, &oids)
+            .await
+            .map_err(Error::from_core)?;
         let (encoded, formats) = crate::async_prepared::encode_params(params);
-        Ok(client
+        client
             .execute_prepared_no_result_with_formats(&stmt, encoded, &formats)
-            .await?)
+            .await
+            .map_err(Error::from_core)
     }
 
     // =========================================================================
@@ -1167,7 +1178,7 @@ impl AsyncConnection {
     /// unhealthy and every later call on it fails with
     /// [`Error::Connection`]; discard it and open a new one. A pooled
     /// connection in that state is evicted by the default
-    /// [`RecycleStrategy::SelectOne`](crate::pool::RecycleStrategy::SelectOne)
+    /// [`RecycleStrategy::Rollback`](crate::pool::RecycleStrategy::Rollback)
     /// probe the next time it is checked out.
     ///
     /// # Errors
@@ -1200,12 +1211,15 @@ impl AsyncConnection {
         let columns: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
         let table_name = table.qualified_name();
 
-        let mut writer = client.copy_in(&table_name, &columns).await?;
+        let mut writer = client
+            .copy_in(&table_name, &columns)
+            .await
+            .map_err(Error::from_core)?;
         for slice in data.chunks(MAX_COPY_CHUNK) {
-            writer.send_direct(slice).await?;
-            writer.flush_stream().await?;
+            writer.send_direct(slice).await.map_err(Error::from_core)?;
+            writer.flush_stream().await.map_err(Error::from_core)?;
         }
-        Ok(writer.finish().await?)
+        writer.finish().await.map_err(Error::from_core)
     }
 
     /// Returns a reference to the underlying async TCP client (`None` for gRPC).
@@ -1257,7 +1271,10 @@ impl AsyncConnection {
                 ));
             }
         };
-        let inner = client.prepare_typed(query, param_types).await?;
+        let inner = client
+            .prepare_typed(query, param_types)
+            .await
+            .map_err(Error::from_core)?;
         crate::AsyncPreparedStatement::new(self, inner)
     }
 
@@ -1300,7 +1317,10 @@ impl AsyncConnection {
                 ));
             }
         };
-        let inner = client.prepare_typed(query, param_types).await?;
+        let inner = client
+            .prepare_typed(query, param_types)
+            .await
+            .map_err(Error::from_core)?;
         crate::async_prepared::AsyncPreparedStatementOwned::new(Arc::clone(self), inner)
     }
 

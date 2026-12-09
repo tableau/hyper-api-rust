@@ -909,4 +909,13 @@ mod tests {
         let error = verify_state_dir_trusted(&tmp.path().join("absent")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
+
+    #[test]
+    fn ensure_owner_only_dir_creates_nested_log_dir_with_0700() {
+        let tmp = TempDir::new().unwrap();
+        let log_dir = tmp.path().join("parent").join("logs");
+        ensure_owner_only_dir(&log_dir).unwrap();
+        let mode = std::fs::metadata(&log_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
 }

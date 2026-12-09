@@ -56,6 +56,7 @@ const DEFAULT_FLUSH_THRESHOLD: usize = 16 * 1024 * 1024;
 /// }
 /// ```
 #[derive(Debug)]
+#[must_use]
 pub struct AsyncArrowInserter<'conn> {
     connection: &'conn AsyncConnection,
     table_name: String,
@@ -133,7 +134,6 @@ impl<'conn> AsyncArrowInserter<'conn> {
     /// Data is written to the socket as each chunk is inserted; the threshold
     /// only controls how often an explicit flush and progress log happen.
     /// Default is 16 MB (matching `HyperBinary` Inserter).
-    #[must_use]
     pub fn with_flush_threshold(mut self, threshold: usize) -> Self {
         self.flush_threshold = threshold;
         self
@@ -169,7 +169,10 @@ impl<'conn> AsyncArrowInserter<'conn> {
         self.ensure_writer().await?;
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(arrow_ipc_data).await?;
+            writer
+                .send_direct(arrow_ipc_data)
+                .await
+                .map_err(Error::from_core)?;
         }
         self.buffered_bytes += arrow_ipc_data.len();
         self.maybe_flush().await?;
@@ -214,7 +217,10 @@ impl<'conn> AsyncArrowInserter<'conn> {
         }
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(arrow_batch_data).await?;
+            writer
+                .send_direct(arrow_batch_data)
+                .await
+                .map_err(Error::from_core)?;
         }
         self.buffered_bytes += arrow_batch_data.len();
         self.maybe_flush().await?;
@@ -254,7 +260,7 @@ impl<'conn> AsyncArrowInserter<'conn> {
         self.ensure_writer().await?;
 
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(data).await?;
+            writer.send_direct(data).await.map_err(Error::from_core)?;
         }
         self.buffered_bytes += data.len();
         self.maybe_flush().await?;
@@ -281,7 +287,7 @@ impl<'conn> AsyncArrowInserter<'conn> {
             return Ok(0);
         };
 
-        let rows = writer.finish().await?;
+        let rows = writer.finish().await.map_err(Error::from_core)?;
 
         let duration_ms = u64::try_from(self.start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
         info!(
@@ -344,7 +350,8 @@ impl<'conn> AsyncArrowInserter<'conn> {
                         &columns,
                         DataFormat::ArrowStream.as_sql_str(),
                     )
-                    .await?,
+                    .await
+                    .map_err(Error::from_core)?,
             );
         }
         Ok(())
@@ -357,7 +364,7 @@ impl<'conn> AsyncArrowInserter<'conn> {
     async fn maybe_flush(&mut self) -> Result<()> {
         if self.buffered_bytes >= self.flush_threshold {
             if let Some(ref mut writer) = self.writer {
-                writer.flush_stream().await?;
+                writer.flush_stream().await.map_err(Error::from_core)?;
             }
             debug!(
                 target: "hyperdb_api",
@@ -501,7 +508,9 @@ impl AsyncArrowInserterOwned {
         }
         self.ensure_writer().await?;
         if let Some(ref mut w) = self.writer {
-            w.send_direct(arrow_ipc_data).await?;
+            w.send_direct(arrow_ipc_data)
+                .await
+                .map_err(Error::from_core)?;
         }
         self.schema_sent = true;
         self.buffered_bytes += arrow_ipc_data.len();
@@ -530,7 +539,9 @@ impl AsyncArrowInserterOwned {
             ));
         }
         if let Some(ref mut w) = self.writer {
-            w.send_direct(arrow_batch_data).await?;
+            w.send_direct(arrow_batch_data)
+                .await
+                .map_err(Error::from_core)?;
         }
         self.buffered_bytes += arrow_batch_data.len();
         self.maybe_flush().await?;
@@ -555,7 +566,7 @@ impl AsyncArrowInserterOwned {
         }
         self.ensure_writer().await?;
         if let Some(ref mut w) = self.writer {
-            w.send_direct(data).await?;
+            w.send_direct(data).await.map_err(Error::from_core)?;
         }
         self.schema_sent = true;
         self.buffered_bytes += data.len();
@@ -587,7 +598,7 @@ impl AsyncArrowInserterOwned {
             .writer
             .take()
             .ok_or_else(|| Error::internal("No data was inserted before execute()"))?;
-        writer.finish().await.map_err(Into::into)
+        writer.finish().await.map_err(Error::from_core)
     }
 
     /// Cancels the COPY session; any data sent so far is discarded.
@@ -635,7 +646,8 @@ impl AsyncArrowInserterOwned {
                         &columns,
                         DataFormat::ArrowStream.as_sql_str(),
                     )
-                    .await?,
+                    .await
+                    .map_err(Error::from_core)?,
             );
         }
         Ok(())
@@ -644,7 +656,7 @@ impl AsyncArrowInserterOwned {
     async fn maybe_flush(&mut self) -> Result<()> {
         if self.buffered_bytes >= self.flush_threshold {
             if let Some(ref mut w) = self.writer {
-                w.flush_stream().await?;
+                w.flush_stream().await.map_err(Error::from_core)?;
             }
             debug!(
                 target: "hyperdb_api",

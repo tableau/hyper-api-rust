@@ -39,10 +39,8 @@ pub const ENV_PERSISTENT_DB: &str = "HYPERDB_PERSISTENT_DB";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistentDbPathSource {
-    /// The preferred `--persistent-db` CLI flag.
+    /// The `--persistent-db` CLI flag.
     Cli,
-    /// The deprecated `--workspace` CLI alias.
-    DeprecatedAlias,
     /// The `HYPERDB_PERSISTENT_DB` environment variable.
     Environment,
     /// The platform data-directory default.
@@ -82,9 +80,8 @@ pub fn default_persistent_db_path() -> Option<PathBuf> {
 /// no source supplied a path (the platform default failed *and* nothing
 /// was set explicitly), which the caller should treat as an error.
 ///
-/// `cli_value` is the value of `--persistent-db` (or `--workspace` after
-/// deprecation translation). When `Some`, takes precedence over both
-/// the env var and the platform default.
+/// `cli_value` is the value of `--persistent-db`. When `Some`, takes
+/// precedence over both the env var and the platform default.
 #[must_use]
 pub fn resolve_persistent_db_path(cli_value: Option<&str>) -> Option<PathBuf> {
     if let Some(path) = cli_value {
@@ -104,7 +101,6 @@ pub fn resolve_persistent_db_path(cli_value: Option<&str>) -> Option<PathBuf> {
 #[must_use]
 pub fn resolve_persistent_db_path_with_source(
     cli_value: Option<&str>,
-    deprecated_alias: Option<&str>,
     disabled: bool,
 ) -> ResolvedPersistentDbPath {
     if disabled {
@@ -116,12 +112,6 @@ pub fn resolve_persistent_db_path_with_source(
     }
     if let Some(path) = cli_value {
         return resolved_persistent_path(PathBuf::from(path), PersistentDbPathSource::Cli);
-    }
-    if let Some(path) = deprecated_alias {
-        return resolved_persistent_path(
-            PathBuf::from(path),
-            PersistentDbPathSource::DeprecatedAlias,
-        );
     }
     if let Some(path) = std::env::var_os(ENV_PERSISTENT_DB) {
         return resolved_persistent_path(PathBuf::from(path), PersistentDbPathSource::Environment);
@@ -313,8 +303,7 @@ mod tests {
                 "legacy callers must continue receiving the raw winning path"
             );
 
-            let source_aware =
-                resolve_persistent_db_path_with_source(Some("~/data.hyper"), None, false);
+            let source_aware = resolve_persistent_db_path_with_source(Some("~/data.hyper"), false);
             assert_eq!(source_aware.source, PersistentDbPathSource::Cli);
             assert_eq!(
                 source_aware.observed_path,

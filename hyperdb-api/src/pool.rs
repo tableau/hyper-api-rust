@@ -67,18 +67,18 @@
 //! # Tuning knobs (shared by both pools)
 //!
 //! - **Recycle strategy** ([`PoolConfig::recycle`] / [`SyncPoolConfig::recycle`])
-//!   controls the per-checkout health probe. Defaults to `SelectOne` — on the
-//!   async pool this is an unconditional `ROLLBACK` round-trip, which both
-//!   probes liveness and discharges any transaction a panicked or cancelled
-//!   `AsyncTransaction` guard left open (see [`RecycleStrategy::SelectOne`]);
-//!   on the sync pool (which has no such leak — `Transaction`'s `Drop` rolls
-//!   back synchronously) it stays a plain `SELECT 1`. Use `Ping` for the
-//!   connection's native ping, `None` to skip the probe on hot paths, or
+//!   controls the per-checkout health probe. On the async pool this defaults to
+//!   [`RecycleStrategy::Rollback`] — an unconditional `ROLLBACK` round-trip,
+//!   which both probes liveness and discharges any transaction a panicked or
+//!   cancelled `AsyncTransaction` guard left open; on the sync pool (which has
+//!   no such leak — `Transaction`'s `Drop` rolls back synchronously) it defaults
+//!   to [`SyncRecycleStrategy::SelectOne`], a plain `SELECT 1`. Use `Ping` for
+//!   the connection's native ping, `None` to skip the probe on hot paths, or
 //!   `Custom(..)` for a bespoke check.
 //! - **`max_lifetime`** caps how long a physical connection may live before it
 //!   is retired at checkout, regardless of health.
 //! - **`idle_timeout`** retires connections that have sat idle too long (down to
-//!   `min_idle`, which is kept warm).
+//!   [`SyncPoolConfig::min_idle`] on the sync pool, which is kept warm).
 //! - **Timeouts** (`wait_timeout`, `create_timeout`, `recycle_timeout`) bound how
 //!   long an acquire may block. The async pool enforces all three on the Tokio
 //!   runtime; the sync pool enforces `wait_timeout` natively (see
@@ -178,10 +178,11 @@ pub type RecycleCheck = Arc<dyn Fn(&AsyncConnection) -> HookFuture<'_> + Send + 
 /// Strategy used by the async [`Pool`] to validate a connection when it is
 /// checked back out (recycled).
 ///
-/// Defaults to [`SelectOne`](RecycleStrategy::SelectOne). The probe runs on
+/// Defaults to [`Rollback`](RecycleStrategy::Rollback). The probe runs on
 /// every acquire after the connection's passive liveness check; a failing probe
 /// evicts the connection and the pool transparently builds a fresh one.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum RecycleStrategy {
     /// Run an unconditional `ROLLBACK` round-trip on every checkout. The
     /// default — catches a half-dead connection at acquire time at the cost
@@ -190,16 +191,15 @@ pub enum RecycleStrategy {
     /// guard (issue #263: Rust has no async `Drop`, so that guard cannot
     /// roll back itself and can only warn). `ROLLBACK` on a connection with
     /// no open transaction is a harmless, zero-row no-op — confirmed against
-    /// the real engine — so this costs exactly the same one round-trip that
-    /// the prior `SELECT 1` probe did; it does not add a second round-trip.
+    /// the real engine — so this costs one round-trip.
     #[default]
-    SelectOne,
+    Rollback,
     /// Call [`AsyncConnection::ping`] on every checkout (equivalent round-trip,
     /// expressed via the connection's own health primitive).
     ///
-    /// Unlike [`SelectOne`](Self::SelectOne), this does **not** discharge a
+    /// Unlike [`Rollback`](Self::Rollback), this does **not** discharge a
     /// transaction left open by a panicked or cancelled `AsyncTransaction`
-    /// guard — `ping` only reads. Prefer `SelectOne` (the default) if your
+    /// guard — `ping` only reads. Prefer `Rollback` (the default) if your
     /// workload uses `AsyncTransaction`.
     Ping,
     /// Skip connection validation entirely: no round-trip, and no passive
@@ -225,7 +225,7 @@ pub enum RecycleStrategy {
 impl std::fmt::Debug for RecycleStrategy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SelectOne => f.write_str("SelectOne"),
+            Self::Rollback => f.write_str("Rollback"),
             Self::Ping => f.write_str("Ping"),
             Self::None => f.write_str("None"),
             Self::Custom(_) => f.write_str("Custom(<fn>)"),
@@ -236,6 +236,7 @@ impl std::fmt::Debug for RecycleStrategy {
 /// Configuration for the async connection pool.
 #[derive(Clone)]
 #[non_exhaustive]
+#[must_use]
 pub struct PoolConfig {
     /// Server endpoint (e.g., "localhost:7483" or "<http://localhost:7484>")
     pub endpoint: String,
@@ -254,13 +255,8 @@ pub struct PoolConfig {
     pub require_scram_sha256: bool,
     /// Maximum number of connections in the pool
     pub max_size: usize,
-    /// If `false`, skip the per-checkout health probe. Retained for backwards
-    /// compatibility — it is kept in sync with [`recycle`](Self::recycle) by the
-    /// [`health_check`](Self::health_check) and [`recycle`](Self::recycle)
-    /// builders. Prefer setting [`recycle`](PoolConfig::recycle) directly.
-    pub health_check: bool,
     /// Strategy used to validate connections on checkout. Defaults to
-    /// [`RecycleStrategy::SelectOne`].
+    /// [`RecycleStrategy::Rollback`].
     pub recycle: RecycleStrategy,
     /// Maximum time to wait for a slot to become available on
     /// [`get`](Pool::get). `None` waits indefinitely (the default).
@@ -277,9 +273,6 @@ pub struct PoolConfig {
     /// Maximum time a connection may sit idle before it is retired at checkout.
     /// `None` disables the cap (the default).
     pub idle_timeout: Option<Duration>,
-    /// Minimum number of idle connections to keep warm (not eagerly created;
-    /// used to bias eviction decisions). `None` means no floor (the default).
-    pub min_idle: Option<u32>,
     /// Optional hook run on every newly-opened connection (see [`AfterConnectHook`]).
     pub after_connect: Option<AfterConnectHook>,
     /// Optional hook run on every checkout (see [`BeforeAcquireHook`]).
@@ -297,14 +290,12 @@ impl std::fmt::Debug for PoolConfig {
             .field("tls", &self.tls)
             .field("require_scram_sha256", &self.require_scram_sha256)
             .field("max_size", &self.max_size)
-            .field("health_check", &self.health_check)
             .field("recycle", &self.recycle)
             .field("wait_timeout", &self.wait_timeout)
             .field("create_timeout", &self.create_timeout)
             .field("recycle_timeout", &self.recycle_timeout)
             .field("max_lifetime", &self.max_lifetime)
             .field("idle_timeout", &self.idle_timeout)
-            .field("min_idle", &self.min_idle)
             .field(
                 "after_connect",
                 &self.after_connect.as_ref().map(|_| "<fn>"),
@@ -321,7 +312,7 @@ impl PoolConfig {
     /// Creates a new pool configuration.
     ///
     /// All optional knobs default to `None`/disabled and `recycle` defaults to
-    /// [`RecycleStrategy::SelectOne`], so a config that sets only
+    /// [`RecycleStrategy::Rollback`], so a config that sets only
     /// endpoint/database/`max_size` behaves identically to prior versions.
     pub fn new(endpoint: impl Into<String>, database: impl Into<String>) -> Self {
         Self {
@@ -333,27 +324,23 @@ impl PoolConfig {
             tls: TlsConfig::default(),
             require_scram_sha256: false,
             max_size: 16,
-            health_check: true,
-            recycle: RecycleStrategy::SelectOne,
+            recycle: RecycleStrategy::Rollback,
             wait_timeout: None,
             create_timeout: None,
             recycle_timeout: None,
             max_lifetime: None,
             idle_timeout: None,
-            min_idle: None,
             after_connect: None,
             before_acquire: None,
         }
     }
 
     /// Sets the database creation mode.
-    #[must_use]
     pub fn create_mode(mut self, mode: CreateMode) -> Self {
         self.create_mode = mode;
         self
     }
 
-    #[must_use]
     /// Sets authentication credentials.
     pub fn auth(mut self, user: impl Into<String>, password: impl Into<String>) -> Self {
         self.user = Some(user.into());
@@ -367,7 +354,6 @@ impl PoolConfig {
     /// [`TlsMode::Disable`](crate::TlsMode::Disable). A mode the endpoint
     /// cannot honor surfaces from [`Pool::get`], since connections open
     /// lazily.
-    #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
         self
@@ -378,84 +364,50 @@ impl PoolConfig {
     ///
     /// Same semantics as [`AsyncConnectionBuilder::require_scram_sha256`]. A violation
     /// surfaces from the pool's `get`, since connections open lazily.
-    #[must_use]
     pub fn require_scram_sha256(mut self, require: bool) -> Self {
         self.require_scram_sha256 = require;
         self
     }
 
     /// Sets the maximum pool size.
-    #[must_use]
     pub fn max_size(mut self, size: usize) -> Self {
         self.max_size = size;
         self
     }
 
-    /// Enables or disables the per-checkout health probe.
-    ///
-    /// Backwards-compatible shorthand for [`recycle`](Self::recycle): `true`
-    /// selects [`RecycleStrategy::SelectOne`], `false` selects
-    /// [`RecycleStrategy::None`]. Prefer `recycle` for finer control.
-    #[must_use]
-    pub fn health_check(mut self, enabled: bool) -> Self {
-        self.health_check = enabled;
-        self.recycle = if enabled {
-            RecycleStrategy::SelectOne
-        } else {
-            RecycleStrategy::None
-        };
-        self
-    }
-
-    /// Sets the per-checkout recycle strategy. Keeps the legacy
-    /// [`health_check`](Self::health_check) flag in sync (`false` iff the
-    /// strategy is [`RecycleStrategy::None`]).
-    #[must_use]
+    /// Sets the per-checkout recycle strategy.
     pub fn recycle(mut self, strategy: RecycleStrategy) -> Self {
-        self.health_check = !matches!(strategy, RecycleStrategy::None);
         self.recycle = strategy;
         self
     }
 
     /// Sets the maximum time to wait for an available slot on `get`.
-    #[must_use]
     pub fn wait_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.wait_timeout = timeout;
         self
     }
 
     /// Sets the maximum time to wait for a new connection to be created.
-    #[must_use]
     pub fn create_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.create_timeout = timeout;
         self
     }
 
     /// Sets the maximum time to wait for the recycle probe to complete.
-    #[must_use]
     pub fn recycle_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.recycle_timeout = timeout;
         self
     }
 
     /// Sets the maximum lifetime of a physical connection.
-    #[must_use]
     pub fn max_lifetime(mut self, lifetime: Option<Duration>) -> Self {
         self.max_lifetime = lifetime;
         self
     }
 
     /// Sets the maximum idle time before a connection is retired at checkout.
-    #[must_use]
     pub fn idle_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.idle_timeout = timeout;
-        self
-    }
-
-    /// Sets the minimum number of idle connections to keep warm.
-    #[must_use]
-    pub fn min_idle(mut self, min_idle: Option<u32>) -> Self {
-        self.min_idle = min_idle;
         self
     }
 
@@ -464,7 +416,6 @@ impl PoolConfig {
     /// Use this to apply session-level setup (e.g. `SET search_path`, install
     /// prepared statements). The hook is called once per physical connection,
     /// not per checkout.
-    #[must_use]
     pub fn after_connect<F>(mut self, hook: F) -> Self
     where
         F: Fn(&AsyncConnection) -> HookFuture<'_> + Send + Sync + 'static,
@@ -480,7 +431,6 @@ impl PoolConfig {
     /// the caller's `pool.get()` then retries with another connection or
     /// builds a new one. Use this for per-acquire health checks beyond the
     /// configured [`recycle`](Self::recycle) probe (e.g. validating session state).
-    #[must_use]
     pub fn before_acquire<F>(mut self, hook: F) -> Self
     where
         F: Fn(&AsyncConnection) -> HookFuture<'_> + Send + Sync + 'static,
@@ -604,14 +554,14 @@ impl Manager for ConnectionManager {
 
         // Active health probe per the configured strategy.
         match &self.config.recycle {
-            RecycleStrategy::SelectOne => {
+            RecycleStrategy::Rollback => {
                 // Issue #263: an unconditional `ROLLBACK` replaces the
                 // former `SELECT 1` probe at the same one-round-trip cost.
                 // It doubles as the liveness check (a dead connection fails
                 // `ROLLBACK` exactly as it would fail `SELECT 1`) while also
                 // discharging any transaction a panicked or cancelled
                 // `AsyncTransaction` guard left open — see the type doc on
-                // `RecycleStrategy::SelectOne` for why this is safe.
+                // `RecycleStrategy::Rollback` for why this is safe.
                 conn.execute_command("ROLLBACK")
                     .await
                     .map_err(RecycleError::Backend)?;
@@ -777,6 +727,7 @@ pub type SyncRecycleCheck = Arc<dyn Fn(&Connection) -> Result<()> + Send + Sync 
 /// Mirrors [`RecycleStrategy`] for the blocking [`Connection`] type. Defaults to
 /// [`SelectOne`](SyncRecycleStrategy::SelectOne).
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum SyncRecycleStrategy {
     /// Run a `SELECT 1` round-trip on every checkout (the default).
     #[default]
@@ -817,6 +768,7 @@ impl std::fmt::Debug for SyncRecycleStrategy {
 /// are intentionally absent here to avoid pulling Tokio into the sync path.
 #[derive(Clone)]
 #[non_exhaustive]
+#[must_use]
 pub struct SyncPoolConfig {
     /// Server endpoint (e.g., "localhost:7483").
     pub endpoint: String,
@@ -890,14 +842,12 @@ impl SyncPoolConfig {
     }
 
     /// Sets the database creation mode.
-    #[must_use]
     pub fn create_mode(mut self, mode: CreateMode) -> Self {
         self.create_mode = mode;
         self
     }
 
     /// Sets authentication credentials.
-    #[must_use]
     pub fn auth(mut self, user: impl Into<String>, password: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self.password = Some(password.into());
@@ -910,7 +860,6 @@ impl SyncPoolConfig {
     /// [`TlsMode::Disable`](crate::TlsMode::Disable). A mode the endpoint
     /// cannot honor surfaces from [`ConnectionPool::get`], since connections
     /// open lazily.
-    #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
         self
@@ -921,49 +870,42 @@ impl SyncPoolConfig {
     ///
     /// Same semantics as [`ConnectionBuilder::require_scram_sha256`]. A violation
     /// surfaces from the pool's `get`, since connections open lazily.
-    #[must_use]
     pub fn require_scram_sha256(mut self, require: bool) -> Self {
         self.require_scram_sha256 = require;
         self
     }
 
     /// Sets the maximum pool size.
-    #[must_use]
     pub fn max_size(mut self, size: usize) -> Self {
         self.max_size = size;
         self
     }
 
     /// Sets the per-checkout recycle strategy.
-    #[must_use]
     pub fn recycle(mut self, strategy: SyncRecycleStrategy) -> Self {
         self.recycle = strategy;
         self
     }
 
     /// Sets the maximum time `get` blocks waiting for a slot.
-    #[must_use]
     pub fn wait_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.wait_timeout = timeout;
         self
     }
 
     /// Sets the maximum lifetime of a physical connection.
-    #[must_use]
     pub fn max_lifetime(mut self, lifetime: Option<Duration>) -> Self {
         self.max_lifetime = lifetime;
         self
     }
 
     /// Sets the maximum idle time before a connection is retired at checkout.
-    #[must_use]
     pub fn idle_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.idle_timeout = timeout;
         self
     }
 
     /// Sets the minimum number of idle connections to keep warm.
-    #[must_use]
     pub fn min_idle(mut self, min_idle: Option<u32>) -> Self {
         self.min_idle = min_idle;
         self
@@ -1289,6 +1231,7 @@ impl ConnectionPool {
 /// A snapshot of pool occupancy, returned by [`ConnectionPool::status`] and
 /// [`Pool::status`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PoolStatus {
     /// Number of idle connections currently available.
     ///
@@ -1336,6 +1279,12 @@ impl std::ops::Deref for SyncPooledConnection {
 
     fn deref(&self) -> &Self::Target {
         self.conn.as_ref().expect("connection already taken")
+    }
+}
+
+impl std::ops::DerefMut for SyncPooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("connection already taken")
     }
 }
 
@@ -1388,34 +1337,23 @@ mod tests {
         // A config that sets only the required fields must keep every new knob
         // at its zero-impact default so existing behavior is preserved.
         let config = PoolConfig::new("localhost:7483", "test.hyper");
-        assert!(config.health_check);
-        assert!(matches!(config.recycle, RecycleStrategy::SelectOne));
+        assert!(matches!(config.recycle, RecycleStrategy::Rollback));
         assert_eq!(config.wait_timeout, None);
         assert_eq!(config.create_timeout, None);
         assert_eq!(config.recycle_timeout, None);
         assert_eq!(config.max_lifetime, None);
         assert_eq!(config.idle_timeout, None);
-        assert_eq!(config.min_idle, None);
         assert_eq!(config.tls, TlsConfig::default());
         assert!(!config.has_timeout());
     }
 
     #[test]
-    fn test_health_check_and_recycle_stay_in_sync() {
-        let off = PoolConfig::new("e", "d").health_check(false);
-        assert!(!off.health_check);
-        assert!(matches!(off.recycle, RecycleStrategy::None));
+    fn test_recycle_strategy_builder() {
+        let none = PoolConfig::new("e", "d").recycle(RecycleStrategy::None);
+        assert!(matches!(none.recycle, RecycleStrategy::None));
 
-        let on = PoolConfig::new("e", "d").health_check(true);
-        assert!(on.health_check);
-        assert!(matches!(on.recycle, RecycleStrategy::SelectOne));
-
-        let via_recycle = PoolConfig::new("e", "d").recycle(RecycleStrategy::None);
-        assert!(!via_recycle.health_check);
-
-        let via_ping = PoolConfig::new("e", "d").recycle(RecycleStrategy::Ping);
-        assert!(via_ping.health_check);
-        assert!(matches!(via_ping.recycle, RecycleStrategy::Ping));
+        let ping = PoolConfig::new("e", "d").recycle(RecycleStrategy::Ping);
+        assert!(matches!(ping.recycle, RecycleStrategy::Ping));
     }
 
     #[test]
@@ -1425,14 +1363,12 @@ mod tests {
             .create_timeout(Some(Duration::from_secs(2)))
             .recycle_timeout(Some(Duration::from_secs(3)))
             .max_lifetime(Some(Duration::from_secs(60)))
-            .idle_timeout(Some(Duration::from_secs(30)))
-            .min_idle(Some(2));
+            .idle_timeout(Some(Duration::from_secs(30)));
         assert_eq!(config.wait_timeout, Some(Duration::from_secs(1)));
         assert_eq!(config.create_timeout, Some(Duration::from_secs(2)));
         assert_eq!(config.recycle_timeout, Some(Duration::from_secs(3)));
         assert_eq!(config.max_lifetime, Some(Duration::from_secs(60)));
         assert_eq!(config.idle_timeout, Some(Duration::from_secs(30)));
-        assert_eq!(config.min_idle, Some(2));
         assert!(config.has_timeout());
     }
 

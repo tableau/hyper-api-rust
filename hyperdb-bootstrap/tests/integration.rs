@@ -3,10 +3,7 @@
 
 //! Integration tests for hyperdb-bootstrap URL and install flows.
 
-use hyperdb_bootstrap::{
-    InstallOptions, PinnedRelease, Platform, VersionSource, install, url::build_download_url,
-    url::wheel_filename,
-};
+use hyperdb_bootstrap::{InstallOptions, PinnedRelease, Platform, VersionSource, install};
 
 const PLATFORMS: [Platform; 4] = [
     Platform::MacosArm64,
@@ -14,43 +11,6 @@ const PLATFORMS: [Platform; 4] = [
     Platform::LinuxX86_64,
     Platform::WindowsX86_64,
 ];
-
-#[test]
-fn builtin_release_builds_a_valid_wheel_url_for_every_platform() {
-    let r = PinnedRelease::builtin();
-    for platform in PLATFORMS {
-        let url = build_download_url(&r, platform).expect("builtin pin has every wheel tag");
-        assert!(
-            url.starts_with("https://files.pythonhosted.org/packages/py3/t/tableauhyperapi/"),
-            "unexpected base for {platform}: {url}"
-        );
-        assert!(
-            std::path::Path::new(&url)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("whl"))
-        );
-        assert!(url.contains(&r.version));
-        assert!(url.contains(r.wheel_tag_for(platform).expect("wheel tag")));
-    }
-}
-
-/// The wheel file name is what PyPI publishes a digest against, so it has to
-/// match the `tableauhyperapi-<version>-py3-none-<tag>.whl` convention exactly.
-#[test]
-fn builtin_wheel_filenames_follow_the_pypi_convention() {
-    let r = PinnedRelease::builtin();
-    for platform in PLATFORMS {
-        let name = wheel_filename(&r, platform).expect("builtin pin has every wheel tag");
-        assert_eq!(
-            name,
-            format!(
-                "tableauhyperapi-{}-py3-none-{}.whl",
-                r.version,
-                r.wheel_tag_for(platform).expect("wheel tag")
-            )
-        );
-    }
-}
 
 /// Every platform must carry both a wheel tag and a digest, or `download`
 /// breaks (or silently skips verification) on that platform alone.
@@ -81,13 +41,9 @@ fn install_options_defaults_are_sensible() {
 #[ignore = "downloads an ~80 MB wheel from PyPI; run with --ignored"]
 fn install_end_to_end_with_builtin() {
     let tmp = tempfile::tempdir().unwrap();
-    let installed = install(InstallOptions {
-        dest_root: tmp.path().to_path_buf(),
-        version_source: VersionSource::Builtin,
-        platform: None,
-        force: false,
-    })
-    .expect("install should succeed");
+    let mut opts = InstallOptions::default();
+    opts.dest_root = tmp.path().to_path_buf();
+    let installed = install(opts).expect("install should succeed");
     assert!(installed.binary_path.exists());
     assert!(
         installed

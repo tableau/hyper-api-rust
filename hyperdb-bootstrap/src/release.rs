@@ -25,6 +25,7 @@ const BUILTIN_TOML: &str = include_str!("../hyperd-version.toml");
 /// external TOML file (see [`PinnedRelease::from_toml_file`]) or by passing
 /// a literal TOML string to [`PinnedRelease::from_toml_str`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PinnedRelease {
     /// Upstream release version (for example, `"0.0.26479"`).
     pub version: String,
@@ -60,7 +61,7 @@ impl PinnedRelease {
     /// Returns [`Error::TomlParse`] if the text is not valid TOML or the
     /// document does not match the `PinnedRelease` schema.
     pub fn from_toml_str(s: &str) -> Result<Self, Error> {
-        toml::from_str(s).map_err(Error::TomlParse)
+        toml::from_str(s).map_err(|e| Error::TomlParse(e.to_string()))
     }
 
     /// Loads a `PinnedRelease` from a TOML file on disk.
