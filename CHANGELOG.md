@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.0-rc.8](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.7...v1.0.0-rc.8) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* freeze v1.0 public API and SemVer surface ([#407](https://github.com/tableau/hyper-api-rust/issues/407))
+
+### Features
+
+* freeze v1.0 public API and SemVer surface ([#407](https://github.com/tableau/hyper-api-rust/issues/407)) ([7457898](https://github.com/tableau/hyper-api-rust/commit/745789804b5170fcfaecbf3fd96bea16f4b83422))
+* **mcp:** run the shared engine on TCP behind a generated SCRAM password (daemon Phase S) ([#396](https://github.com/tableau/hyper-api-rust/issues/396)) ([8750e6c](https://github.com/tableau/hyper-api-rust/commit/8750e6c9a57b19bc1d5bd7c0c6093f743d9a7e76))
+
+
+### Bug Fixes
+
+* **api:** bind the TCP hyperd listener to 127.0.0.1 explicitly ([#397](https://github.com/tableau/hyper-api-rust/issues/397)) ([0464cfe](https://github.com/tableau/hyper-api-rust/commit/0464cfe8e1fce039ca17fbd36dad14fbd2831704))
+* **ci:** make npm publish idempotent so a re-dispatch can finish a partial publish ([#395](https://github.com/tableau/hyper-api-rust/issues/395)) ([bfd87f2](https://github.com/tableau/hyper-api-rust/commit/bfd87f2a74c493443daa96ba70ffe195cc229919))
+* **ci:** match only files when extracting the hyperd LICENSE for npm ([#393](https://github.com/tableau/hyper-api-rust/issues/393)) ([ac42466](https://github.com/tableau/hyper-api-rust/commit/ac424663543a48e29e71dc3ba5e59c0c9e95a9ca))
+* **deps:** bump serde_json to 1.0.157 (RUSTSEC-2026-0649/0650/0659) ([#405](https://github.com/tableau/hyper-api-rust/issues/405)) ([78a4871](https://github.com/tableau/hyper-api-rust/commit/78a4871de907c2ad26293c79abed0e22847f956e))
+* gRPC status-stream spin, non_exhaustive pool configs, gating ARM CI, demo engine ([#398](https://github.com/tableau/hyper-api-rust/issues/398)) ([2c81286](https://github.com/tableau/hyper-api-rust/commit/2c812869f7e584aea2334b9572793235ca45da86))
+* **mcp:** require a per-daemon token for STOP and REPORT_HYPERD_ERROR ([#387](https://github.com/tableau/hyper-api-rust/issues/387)) ([59435cc](https://github.com/tableau/hyper-api-rust/commit/59435ccbe57697f87e0cf9d44fef74c9ecc6d6b9))
+* **node:** prepare hyperdb-api-node for 1.0 release ([#408](https://github.com/tableau/hyper-api-rust/issues/408)) ([931b7ba](https://github.com/tableau/hyper-api-rust/commit/931b7ba3f6d254b66ec0e053a4548556cdf5a388))
+
 ## [1.0.0-rc.7](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.6...v1.0.0-rc.7) (2026-12-05)
 
 
