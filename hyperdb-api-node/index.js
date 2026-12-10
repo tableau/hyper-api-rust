@@ -4,7 +4,7 @@
 /* hyperdb-api-node native binding loader */
 /* eslint-disable */
 
-const { existsSync, readFileSync } = require('fs')
+const { existsSync, readFileSync, statSync } = require('fs')
 const { join, dirname } = require('path')
 
 const { platform, arch } = process
@@ -202,7 +202,17 @@ if (nativeBinding.HyperProcess) {
 }
 
 function getHyperdPath() {
-  if (process.env.HYPERD_PATH) return process.env.HYPERD_PATH
+  const envPath = process.env.HYPERD_PATH
+  if (envPath) {
+    try {
+      if (statSync(envPath).isDirectory()) {
+        const name = platform === 'win32' ? 'hyperd.exe' : 'hyperd'
+        const candidate = join(envPath, name)
+        if (existsSync(candidate)) return candidate
+      }
+    } catch (_) {}
+    return envPath
+  }
   const pkg = getPlatformPackage()
   if (pkg) {
     try {
