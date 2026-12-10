@@ -36,6 +36,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `ssl_certificate` to serve TLS. An unknown transport throws. With `'ipc'`,
   `hyper.endpoint` is the Unix socket path or named pipe, which every
   `Connection` factory and `ConnectionBuilder` accept.
+* **TypeScript declarations for `pool.mjs` and `arrow.mjs`** (`pool.d.mts`,
+  `arrow.d.mts`), packaged in the npm tarball.
+
+### Fixed
+
+* **`new HyperProcess()` defaults `hyperPath` to `getHyperdPath()`** when
+  omitted or `null`, so npm installs resolve the bundled `hyperd` binary
+  automatically while still honoring an explicit `HYPERD_PATH` override.
+* **TypeScript declarations (`index.d.ts`)** now work under
+  `isolatedModules: true` (`CreateMode` is a regular `enum` instead of
+  `const enum`), declare `QueryStream[Symbol.asyncIterator]`, `QueryStream.cancel()`,
+  `ColumnarStream.cancel()`, and `HyperProcess[Symbol.dispose]`, remove
+  unsupported `Buffer` from `PreparedStatement` parameter types, and clean up
+  stale JSDoc examples.
+* **`ConnectionPool.acquire()`** closes a newly opened connection and rejects if
+  `pool.close()` ran while `#connect()` was in flight.
+* **`insertFromTable()` in `arrow.mjs`** drops the unused `options.batchSize`
+  parameter and redundant dynamic `apache-arrow` import.
+* **Platform guards and macOS packaging:** `index.js` checks `arch === 'x64'`
+  on Windows, `ci-copy-artifact.js` rewrites the macOS `.node` `install_name`
+  to `@loader_path/<name>`, and `npm/*/package.json` manifests include
+  `repository` metadata.
+* **`RowInserter` encoding errors** include 0-based row and column coordinates,
+  and `ColumnarChunk.getInt32Column()` avoids panicking `expect()` calls across
+  FFI boundaries.
 
 ## [1.0.0-rc.3] - 2026-09-07
 

@@ -35,7 +35,7 @@ use crate::result::{RowData, extract_row};
 ///
 /// @example
 /// ```js
-/// const stmt = await conn.prepare('SELECT * FROM users WHERE id = $1');
+/// const stmt = conn.prepare('SELECT * FROM users WHERE id = $1');
 /// const rows = await stmt.query([42]);
 /// const count = await stmt.execute([42]);
 /// await stmt.close();
@@ -113,7 +113,7 @@ impl PreparedStatement {
     }
 
     /// Executes the statement and returns every row.
-    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null | Buffer>")]
+    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null>")]
     pub async fn query(&self, params: Vec<serde_json::Value>) -> Result<Vec<RowData>> {
         self.ensure_alive()?;
         let encoded = self.encode(params)?;
@@ -126,7 +126,7 @@ impl PreparedStatement {
 
     /// Executes the statement as a command (INSERT/UPDATE/DELETE) and
     /// returns the number of affected rows.
-    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null | Buffer>")]
+    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null>")]
     pub async fn execute(&self, params: Vec<serde_json::Value>) -> Result<i64> {
         self.ensure_alive()?;
         let encoded = self.encode(params)?;
@@ -138,7 +138,7 @@ impl PreparedStatement {
     }
 
     /// Fetches exactly one row; errors if the result is empty.
-    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null | Buffer>")]
+    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null>")]
     pub async fn fetch_one(&self, params: Vec<serde_json::Value>) -> Result<RowData> {
         self.ensure_alive()?;
         let encoded = self.encode(params)?;
@@ -150,7 +150,7 @@ impl PreparedStatement {
     }
 
     /// Fetches at most one row; returns `null` if the result is empty.
-    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null | Buffer>")]
+    #[napi(ts_args_type = "params: Array<number | bigint | string | boolean | null>")]
     pub async fn fetch_optional(&self, params: Vec<serde_json::Value>) -> Result<Option<RowData>> {
         self.ensure_alive()?;
         let encoded = self.encode(params)?;

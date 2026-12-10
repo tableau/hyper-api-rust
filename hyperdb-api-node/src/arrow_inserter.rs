@@ -32,7 +32,7 @@ use crate::types::TableDefinition;
 ///   value: Float64Array.from([1.5, 2.5, 3.5]),
 /// });
 ///
-/// const inserter = await ArrowInserter.create(conn, tableDef);
+/// const inserter = ArrowInserter.create(conn, tableDef);
 /// await inserter.insertRaw(Buffer.from(table.serialize()));
 /// const rowCount = await inserter.execute();
 /// ```

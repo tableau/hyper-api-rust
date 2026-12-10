@@ -41,7 +41,7 @@ function getPlatformPackage() {
       if (arch === 'arm64') return 'hyperdb-api-node-linux-arm64-gnu'
       return arch === 'x64' ? 'hyperdb-api-node-linux-x64-gnu' : null
     case 'win32':
-      return 'hyperdb-api-node-win32-x64-msvc'
+      return arch === 'x64' ? 'hyperdb-api-node-win32-x64-msvc' : null
     default:
       return null
   }
@@ -184,8 +184,21 @@ if (nativeBinding.Connection) {
   // Use `await using conn = ...` (Symbol.asyncDispose) for reliable cleanup.
 }
 
-if (nativeBinding.HyperProcess && typeof Symbol.dispose !== 'undefined') {
-  nativeBinding.HyperProcess.prototype[Symbol.dispose] = function () { this.close() }
+if (nativeBinding.HyperProcess) {
+  const NativeHyperProcess = nativeBinding.HyperProcess
+  if (typeof Symbol.dispose !== 'undefined') {
+    NativeHyperProcess.prototype[Symbol.dispose] = function () { this.close() }
+  }
+  function HyperProcess(hyperPath, options) {
+    const resolved =
+      hyperPath === undefined || hyperPath === null
+        ? nativeBinding.getHyperdPath()
+        : hyperPath
+    return new NativeHyperProcess(resolved, options)
+  }
+  HyperProcess.prototype = NativeHyperProcess.prototype
+  Object.setPrototypeOf(HyperProcess, NativeHyperProcess)
+  nativeBinding.HyperProcess = HyperProcess
 }
 
 function getHyperdPath() {

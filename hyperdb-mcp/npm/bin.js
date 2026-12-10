@@ -4,9 +4,25 @@
 
 const { spawnSync } = require('child_process')
 const { join, dirname } = require('path')
-const { existsSync } = require('fs')
+const { existsSync, readFileSync } = require('fs')
 
 const { platform, arch } = process
+
+function isMusl() {
+  if (!process.report || typeof process.report.getReport !== 'function') {
+    try {
+      // execFileSync avoids shell interpretation of the `which` argument.
+      const { execFileSync } = require('child_process')
+      const lddPath = execFileSync('which', ['ldd']).toString().trim()
+      return readFileSync(lddPath, 'utf8').includes('musl')
+    } catch (e) {
+      return true
+    }
+  } else {
+    const { glibcVersionRuntime } = process.report.getReport().header
+    return !glibcVersionRuntime
+  }
+}
 
 function getPlatformPackage() {
   switch (platform) {
@@ -16,10 +32,11 @@ function getPlatformPackage() {
       return arch === 'arm64' ? 'hyperdb-mcp-darwin-arm64' : null
     case 'linux':
       // glibc only: musl (Alpine) has no prebuilt package.
+      if (isMusl()) return null
       if (arch === 'arm64') return 'hyperdb-mcp-linux-arm64-gnu'
       return arch === 'x64' ? 'hyperdb-mcp-linux-x64-gnu' : null
     case 'win32':
-      return 'hyperdb-mcp-win32-x64-msvc'
+      return arch === 'x64' ? 'hyperdb-mcp-win32-x64-msvc' : null
     default:
       return null
   }

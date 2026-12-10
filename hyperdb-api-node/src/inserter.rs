@@ -123,6 +123,9 @@ impl RowInserter {
     ///
     /// Significantly faster than `addRows()` for numeric data — avoids
     /// per-cell JS type detection.
+    ///
+    /// @throws If a numeric value in `int32Columns` or `int64Columns` is
+    /// non-finite, fractional, or outside the target integer range.
     #[napi(
         ts_args_type = "int32Columns: Record<number, number[]>, float64Columns: Record<number, number[]>, int64Columns: Record<number, number[]>, rowCount: number"
     )]
@@ -205,6 +208,9 @@ impl RowInserter {
     /// `HyperBinary` encoding is CPU-bound; we run it on tokio's blocking
     /// pool so the event loop stays free for other requests. The actual
     /// socket I/O after encoding runs on the async pool.
+    ///
+    /// @throws If a buffered cell fails encoding (e.g. type or range mismatch)
+    /// or the server rejects the COPY IN stream.
     #[napi]
     pub async fn execute(&self) -> Result<i64> {
         let conn = Arc::clone(&self.conn);
@@ -254,17 +260,17 @@ fn encode_rows(
     let mut chunk = InsertChunk::from_table_definition(table_def);
     let columns: &[hyperdb_api::ColumnDefinition] = table_def.columns();
 
-    for row in rows {
+    for (row_idx, row) in rows.iter().enumerate() {
         for (col_idx, val) in row.iter().enumerate() {
             let col_type = columns
                 .get(col_idx)
                 .and_then(hyperdb_api::ColumnDefinition::sql_type);
             add_value_typed(&mut chunk, val, col_type)
-                .map_err(|e| format!("row encoding error: {e}"))?;
+                .map_err(|e| format!("row {row_idx}, column {col_idx} encoding error: {e}"))?;
         }
         chunk
             .end_row()
-            .map_err(|e| format!("row boundary error: {e}"))?;
+            .map_err(|e| format!("row {row_idx} boundary error: {e}"))?;
     }
 
     match chunk.take() {

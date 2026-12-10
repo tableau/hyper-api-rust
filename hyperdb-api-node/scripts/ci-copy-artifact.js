@@ -10,7 +10,8 @@
  * Example: node scripts/ci-copy-artifact.js aarch64-apple-darwin
  */
 const { copyFileSync, existsSync } = require('fs');
-const { join } = require('path');
+const { join, basename } = require('path');
+const { execFileSync } = require('child_process');
 
 const TARGET_MAP = {
   'aarch64-apple-darwin':        { npm: 'darwin-arm64',     lib: 'libhyperdb_api_node.dylib' },
@@ -52,3 +53,9 @@ if (!existsSync(src)) {
 copyFileSync(src, dest);
 console.log(`Copied: ${src}`);
 console.log(`    To: ${dest}`);
+
+if (target.includes('apple-darwin')) {
+  const newId = `@loader_path/${basename(dest)}`;
+  execFileSync('install_name_tool', ['-id', newId, dest]);
+  console.log(`Fixed macOS install_name -> ${newId}`);
+}
