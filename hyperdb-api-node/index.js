@@ -4,7 +4,7 @@
 /* hyperdb-api-node native binding loader */
 /* eslint-disable */
 
-const { existsSync, readFileSync } = require('fs')
+const { existsSync, readFileSync, statSync } = require('fs')
 const { join, dirname } = require('path')
 
 const { platform, arch } = process
@@ -41,7 +41,7 @@ function getPlatformPackage() {
       if (arch === 'arm64') return 'hyperdb-api-node-linux-arm64-gnu'
       return arch === 'x64' ? 'hyperdb-api-node-linux-x64-gnu' : null
     case 'win32':
-      return 'hyperdb-api-node-win32-x64-msvc'
+      return arch === 'x64' ? 'hyperdb-api-node-win32-x64-msvc' : null
     default:
       return null
   }
@@ -184,12 +184,35 @@ if (nativeBinding.Connection) {
   // Use `await using conn = ...` (Symbol.asyncDispose) for reliable cleanup.
 }
 
-if (nativeBinding.HyperProcess && typeof Symbol.dispose !== 'undefined') {
-  nativeBinding.HyperProcess.prototype[Symbol.dispose] = function () { this.close() }
+if (nativeBinding.HyperProcess) {
+  const NativeHyperProcess = nativeBinding.HyperProcess
+  if (typeof Symbol.dispose !== 'undefined') {
+    NativeHyperProcess.prototype[Symbol.dispose] = function () { this.close() }
+  }
+  function HyperProcess(hyperPath, options) {
+    const resolved =
+      hyperPath === undefined || hyperPath === null
+        ? nativeBinding.getHyperdPath()
+        : hyperPath
+    return new NativeHyperProcess(resolved, options)
+  }
+  HyperProcess.prototype = NativeHyperProcess.prototype
+  Object.setPrototypeOf(HyperProcess, NativeHyperProcess)
+  nativeBinding.HyperProcess = HyperProcess
 }
 
 function getHyperdPath() {
-  if (process.env.HYPERD_PATH) return process.env.HYPERD_PATH
+  const envPath = process.env.HYPERD_PATH
+  if (envPath) {
+    try {
+      if (statSync(envPath).isDirectory()) {
+        const name = platform === 'win32' ? 'hyperd.exe' : 'hyperd'
+        const candidate = join(envPath, name)
+        if (existsSync(candidate)) return candidate
+      }
+    } catch (_) {}
+    return envPath
+  }
   const pkg = getPlatformPackage()
   if (pkg) {
     try {

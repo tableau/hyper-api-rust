@@ -137,8 +137,6 @@ export async function queryToArrowFile(conn, sql) {
  * @param {import('./index.js').Connection} conn - The database connection.
  * @param {import('./index.js').TableDefinition} tableDef - Target table definition.
  * @param {import('apache-arrow').Table} arrowTable - The Arrow Table to insert.
- * @param {object} [options] - Insert options.
- * @param {number} [options.batchSize=50000] - Rows per insert batch.
  * @returns {Promise<number>} Total number of rows inserted.
  *
  * @example
@@ -155,11 +153,10 @@ export async function queryToArrowFile(conn, sql) {
  * console.log(`Inserted ${count} rows`);
  * ```
  */
-export async function insertFromTable(conn, tableDef, arrowTable, _options = {}) {
+export async function insertFromTable(conn, tableDef, arrowTable) {
   // Fast path — serialize the Arrow table to IPC bytes and stream it
   // directly into Hyper via ArrowInserter. No per-row JS↔Rust conversion.
   const { ArrowInserter } = require('./index.js');
-  const { tableToIPC } = await import('apache-arrow');
   const inserter = ArrowInserter.create(conn, tableDef);
   await inserter.insertRaw(Buffer.from(tableToIPC(arrowTable, 'stream')));
   return await inserter.execute();

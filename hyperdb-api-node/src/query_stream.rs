@@ -23,7 +23,7 @@ type ChunkResult = std::result::Result<Vec<RowData>, String>;
 /// ## Chunk-level iteration (high performance)
 ///
 /// ```js
-/// const stream = await conn.executeQueryStream('SELECT * FROM big_table');
+/// const stream = conn.executeQueryStream('SELECT * FROM big_table');
 /// let chunk;
 /// while ((chunk = await stream.nextChunk()) !== null) {
 ///   for (const row of chunk) {
@@ -35,7 +35,7 @@ type ChunkResult = std::result::Result<Vec<RowData>, String>;
 /// ## Row-level async iteration (convenient)
 ///
 /// ```js
-/// const stream = await conn.executeQueryStream('SELECT * FROM big_table');
+/// const stream = conn.executeQueryStream('SELECT * FROM big_table');
 /// for await (const row of stream) {
 ///   console.log(row.getInt32(0));
 /// }

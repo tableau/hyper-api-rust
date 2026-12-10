@@ -51,7 +51,9 @@
     "index.js",
     "index.d.ts",
     "arrow.mjs",
+    "arrow.d.mts",
     "pool.mjs",
+    "pool.d.mts",
     "LICENSE-MIT.txt",
     "LICENSE-APACHE.txt",
     "NOTICE"

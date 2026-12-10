@@ -575,8 +575,44 @@ async function main() {
   await conn.executeCommand('DROP TABLE narrow_test');
   console.log('   All narrowing tests passed ✓');
 
-  // 20. Clean up
-  console.log('\n20. Cleaning up...');
+  // 20. HyperProcess default hyperPath resolution via getHyperdPath()
+  console.log('\n20. Testing HyperProcess getHyperdPath() resolution...');
+  const savedHyperdPath = process.env.HYPERD_PATH;
+  const origGetHyperdPath = mod.getHyperdPath;
+  try {
+    delete process.env.HYPERD_PATH;
+    let getHyperdPathCalls = 0;
+    mod.getHyperdPath = () => {
+      getHyperdPathCalls++;
+      return origGetHyperdPath();
+    };
+    const hpFromUnset = new HyperProcess();
+    try {
+      assert.equal(
+        getHyperdPathCalls,
+        1,
+        'new HyperProcess() must call getHyperdPath() when hyperPath is omitted'
+      );
+      assert.ok(
+        hpFromUnset instanceof HyperProcess,
+        'new HyperProcess() must preserve instanceof'
+      );
+      assert.equal(hpFromUnset.isOpen, true);
+    } finally {
+      hpFromUnset.close();
+    }
+  } finally {
+    mod.getHyperdPath = origGetHyperdPath;
+    if (savedHyperdPath !== undefined) {
+      process.env.HYPERD_PATH = savedHyperdPath;
+    } else {
+      delete process.env.HYPERD_PATH;
+    }
+  }
+  console.log('   HyperProcess getHyperdPath() resolution passed ✓');
+
+  // 21. Clean up
+  console.log('\n21. Cleaning up...');
   await catalog.dropTable('test_users');
   await catalog.dropTable('arrow_t');
   await conn.close();

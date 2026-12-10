@@ -1,11 +1,6 @@
 // Copyright (c) 2026, Salesforce, Inc. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-#![allow(
-    clippy::cast_precision_loss,
-    reason = "diagnostic metric output; bounded chunk sizes"
-)]
-
 use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::*;
@@ -102,11 +97,15 @@ impl ColumnarChunk {
                     )));
                 }
 
-                Ok(v.iter()
+                v.iter()
                     .map(|&x| {
-                        i32::try_from(x).expect("bounds-checked against i32 range just above")
+                        i32::try_from(x).map_err(|_| {
+                            Error::from_reason(format!(
+                                "value {x} in column {index} does not fit an Int32"
+                            ))
+                        })
                     })
-                    .collect())
+                    .collect()
             }
             #[expect(
                 clippy::cast_possible_truncation,
@@ -128,6 +127,10 @@ impl ColumnarChunk {
         match self.columns.get(index as usize) {
             Some(ColumnData::Float64(v)) => Ok(v.clone()),
             Some(ColumnData::Int32(v)) => Ok(v.iter().map(|&x| f64::from(x)).collect()),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "data-path Int64 -> f64 widening for JS number coercion (documented lossy above 2^53)"
+            )]
             Some(ColumnData::Int64(v)) => Ok(v.iter().map(|&x| x as f64).collect()),
             Some(ColumnData::Strings(_)) => {
                 Err(Error::from_reason("Column is STRING, not FLOAT64"))

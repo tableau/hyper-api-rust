@@ -17,7 +17,7 @@
  * });
  *
  * // Auto acquire/release
- * const rows = await pool.query('SELECT * FROM users WHERE id = $1', [42]);
+ * const rows = await pool.queryParams('SELECT * FROM users WHERE id = $1', [42]);
  *
  * // Manual acquire/release
  * const conn = await pool.acquire();
@@ -150,6 +150,10 @@ export class ConnectionPool {
       this.#connecting++;
       try {
         const conn = await this.#connect();
+        if (this.#closed) {
+          await conn.close().catch(() => {});
+          throw new Error('Pool is closed');
+        }
         this.#active.add(conn);
         return conn;
       } finally {
