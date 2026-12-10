@@ -32,7 +32,7 @@ const BASE_URL: &str = "https://files.pythonhosted.org/packages/py3/t/tableauhyp
 /// for `platform`. The tag is pin data (see [`PinnedRelease::wheel_tag_for`])
 /// precisely so that a missing or changed tag fails loudly here instead of
 /// producing a 404 at download time.
-pub fn wheel_filename(release: &PinnedRelease, platform: Platform) -> Result<String, Error> {
+pub(crate) fn wheel_filename(release: &PinnedRelease, platform: Platform) -> Result<String, Error> {
     let tag = release
         .wheel_tag_for(platform)
         .ok_or_else(|| Error::missing_wheel_tag(platform))?;
@@ -49,7 +49,10 @@ pub fn wheel_filename(release: &PinnedRelease, platform: Platform) -> Result<Str
 ///
 /// Returns [`Error::MissingWheelTag`] if the release does not pin a wheel tag
 /// for `platform`.
-pub fn build_download_url(release: &PinnedRelease, platform: Platform) -> Result<String, Error> {
+pub(crate) fn build_download_url(
+    release: &PinnedRelease,
+    platform: Platform,
+) -> Result<String, Error> {
     Ok(format!(
         "{BASE_URL}/{file}",
         file = wheel_filename(release, platform)?

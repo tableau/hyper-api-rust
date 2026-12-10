@@ -20,7 +20,7 @@ use hyperdb_api_core::client::{AsyncQueryStream, StreamRow};
 use hyperdb_api_core::types::SqlType;
 
 use crate::arrow_result::ArrowRowset;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::result::{ResultColumn, ResultSchema, Row, RowValue};
 
 /// A streaming result set returned from an async query.
@@ -178,8 +178,12 @@ impl<'conn> AsyncRowset<'conn> {
     /// a partial read. No-op for gRPC results.
     pub(crate) async fn drain_remaining(&mut self) -> Result<()> {
         match &mut self.inner {
-            AsyncRowsetInner::Tcp(stream) => stream.drain_to_ready().await?,
-            AsyncRowsetInner::Prepared(stream) => stream.drain_to_ready().await?,
+            AsyncRowsetInner::Tcp(stream) => {
+                stream.drain_to_ready().await.map_err(Error::from_core)?;
+            }
+            AsyncRowsetInner::Prepared(stream) => {
+                stream.drain_to_ready().await.map_err(Error::from_core)?;
+            }
             AsyncRowsetInner::Arrow(_) => {}
         }
         Ok(())
@@ -201,13 +205,19 @@ impl<'conn> AsyncRowset<'conn> {
         }
 
         let chunk_opt: Option<TransportChunk> = match &mut self.inner {
-            AsyncRowsetInner::Tcp(stream) => stream.next_chunk().await?.map(TransportChunk::Tcp),
+            AsyncRowsetInner::Tcp(stream) => stream
+                .next_chunk()
+                .await
+                .map_err(Error::from_core)?
+                .map(TransportChunk::Tcp),
             AsyncRowsetInner::Arrow(arrow) => arrow
                 .next_chunk()?
                 .map(|chunk| TransportChunk::Arrow(Arc::new(chunk.into_batch()))),
-            AsyncRowsetInner::Prepared(stream) => {
-                stream.next_chunk().await?.map(TransportChunk::Tcp)
-            }
+            AsyncRowsetInner::Prepared(stream) => stream
+                .next_chunk()
+                .await
+                .map_err(Error::from_core)?
+                .map(TransportChunk::Tcp),
         };
 
         let Some(chunk) = chunk_opt else {

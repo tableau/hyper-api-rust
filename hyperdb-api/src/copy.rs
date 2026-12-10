@@ -68,6 +68,7 @@ const DEFAULT_IMPORT_CHUNK_SIZE: usize = 1024 * 1024;
 /// let opts = CopyOptions::csv().with_delimiter(b'|');
 /// ```
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct CopyOptions {
     format: CopyFormat,
     header: bool,
@@ -88,7 +89,6 @@ enum CopyFormat {
 
 impl CopyOptions {
     /// Creates CSV format options (comma-separated, no header by default).
-    #[must_use]
     pub fn csv() -> Self {
         CopyOptions {
             format: CopyFormat::Csv,
@@ -102,7 +102,6 @@ impl CopyOptions {
     }
 
     /// Creates TSV format options (tab-separated).
-    #[must_use]
     pub fn tsv() -> Self {
         CopyOptions {
             format: CopyFormat::Text,
@@ -116,7 +115,6 @@ impl CopyOptions {
     }
 
     /// Creates plain text format options (tab-separated, Hyper default).
-    #[must_use]
     pub fn text() -> Self {
         CopyOptions {
             format: CopyFormat::Text,
@@ -130,35 +128,30 @@ impl CopyOptions {
     }
 
     /// Enables or disables the header row.
-    #[must_use]
     pub fn with_header(mut self, header: bool) -> Self {
         self.header = header;
         self
     }
 
     /// Sets the column delimiter character.
-    #[must_use]
     pub fn with_delimiter(mut self, delimiter: u8) -> Self {
         self.delimiter = Some(delimiter);
         self
     }
 
     /// Sets the string used to represent NULL values.
-    #[must_use]
     pub fn with_null(mut self, null_string: impl Into<String>) -> Self {
         self.null_string = Some(null_string.into());
         self
     }
 
     /// Sets the quote character for CSV format.
-    #[must_use]
     pub fn with_quote(mut self, quote: u8) -> Self {
         self.quote = Some(quote);
         self
     }
 
     /// Sets the escape character for CSV format.
-    #[must_use]
     pub fn with_escape(mut self, escape: u8) -> Self {
         self.escape = Some(escape);
         self
@@ -175,7 +168,6 @@ impl CopyOptions {
     /// # Panics
     ///
     /// Panics if `size` is 0.
-    #[must_use]
     pub fn with_chunk_size(mut self, size: usize) -> Self {
         assert!(size > 0, "chunk size must be > 0");
         self.chunk_size = Some(size);
@@ -334,7 +326,9 @@ impl Connection {
                 "CSV export requires a TCP connection. gRPC does not support COPY operations.",
             )
         })?;
-        Ok(client.copy_out_to_writer(&copy_query, writer)?)
+        client
+            .copy_out_to_writer(&copy_query, writer)
+            .map_err(Error::from_core)
     }
 
     /// Exports query results as CSV to a String.
@@ -477,7 +471,7 @@ impl Connection {
             )
         })?;
 
-        let mut writer = client.copy_in_raw(&copy_query)?;
+        let mut writer = client.copy_in_raw(&copy_query).map_err(Error::from_core)?;
 
         // Stream data in chunks (default 1 MB, configurable via with_chunk_size)
         let chunk_size = options.chunk_size.unwrap_or(DEFAULT_IMPORT_CHUNK_SIZE);
@@ -503,10 +497,10 @@ impl Connection {
             if n == 0 {
                 break;
             }
-            writer.send(&buf[..n])?;
+            writer.send(&buf[..n]).map_err(Error::from_core)?;
         }
 
-        Ok(writer.finish()?)
+        writer.finish().map_err(Error::from_core)
     }
 }
 

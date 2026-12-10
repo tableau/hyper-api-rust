@@ -3,7 +3,7 @@
 
 //! JWT assertion generation for the Salesforce JWT Bearer Token Flow.
 //!
-//! Used by [`AuthMode::PrivateKey`](super::config::AuthMode::PrivateKey) to
+//! Used by [`AuthMode::private_key`](super::config::AuthMode::private_key) to
 //! obtain an OAuth Access Token without an OAuth Refresh Token.
 //!
 //! See: <https://help.salesforce.com/s/articleView?id=xcloud.remoteaccess_oauth_jwt_flow.htm>
@@ -87,7 +87,8 @@ pub(crate) fn build_jwt_assertion(
     let header = Header::new(Algorithm::RS256);
 
     // Encode the JWT
-    let token = encode(&header, &claims, &encoding_key)?;
+    let token =
+        encode(&header, &claims, &encoding_key).map_err(|e| SalesforceAuthError::from_jwt(&e))?;
 
     tracing::debug!(
         iss = %client_id,

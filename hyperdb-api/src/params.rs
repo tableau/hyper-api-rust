@@ -141,7 +141,7 @@ pub trait ToSqlParam: Send + Sync {
     /// caller (or the trait impl) to return a concrete OID.
     ///
     /// All built-in `ToSqlParam` impls override this with a concrete
-    /// value from [`hyperdb_api_core::types::oids`].
+    /// value from [`crate::oids`].
     fn sql_oid(&self) -> Oid {
         Oid::new(0)
     }

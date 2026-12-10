@@ -47,13 +47,13 @@
 //! fn main() -> Result<()> {
 //!     // gRPC only
 //!     let mut params = Parameters::new();
-//!     params.set_listen_mode(ListenMode::Grpc { port: 0 });
+//!     params.set_listen_mode(ListenMode::grpc(0));
 //!     let hyper = HyperProcess::new(None, Some(&params))?;
 //!     println!("gRPC endpoint: {}", hyper.grpc_endpoint().unwrap());
 //!
 //!     // Both libpq and gRPC
 //!     let mut params = Parameters::new();
-//!     params.set_listen_mode(ListenMode::Both { grpc_port: 7484 });
+//!     params.set_listen_mode(ListenMode::both(7484));
 //!     let hyper = HyperProcess::new(None, Some(&params))?;
 //!     println!("libpq endpoint: {}", hyper.endpoint().unwrap());
 //!     println!("gRPC endpoint: {}", hyper.grpc_endpoint().unwrap());
@@ -112,13 +112,14 @@ static IPC_INSTANCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 ///
 /// // gRPC only - for Arrow-based query access
 /// let mut params = Parameters::new();
-/// params.set_listen_mode(ListenMode::Grpc { port: 0 }); // auto-assign port
+/// params.set_listen_mode(ListenMode::grpc(0)); // auto-assign port
 ///
 /// // Both protocols - libpq for writes, gRPC for Arrow queries
 /// let mut params = Parameters::new();
-/// params.set_listen_mode(ListenMode::Both { grpc_port: 7484 });
+/// params.set_listen_mode(ListenMode::both(7484));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ListenMode {
     /// `PostgreSQL` wire protocol only (default).
     ///
@@ -133,6 +134,7 @@ pub enum ListenMode {
     /// Arrow IPC format. Note that gRPC mode does not support write operations.
     ///
     /// Set `port` to 0 to auto-assign an available port.
+    #[non_exhaustive]
     Grpc {
         /// The port to listen on (0 for auto-assign).
         port: u16,
@@ -146,10 +148,25 @@ pub enum ListenMode {
     ///
     /// Note: When using `Both` mode, the callback connection returns the libpq
     /// endpoint. Use `HyperProcess::grpc_endpoint()` to get the gRPC endpoint.
+    #[non_exhaustive]
     Both {
         /// The gRPC port to listen on (cannot be 0 - must be a specific port).
         grpc_port: u16,
     },
+}
+
+impl ListenMode {
+    /// Creates a gRPC-only [`ListenMode`] on `port` (`0` to auto-assign).
+    #[must_use]
+    pub const fn grpc(port: u16) -> Self {
+        Self::Grpc { port }
+    }
+
+    /// Creates a dual-protocol [`ListenMode`] with gRPC listening on `grpc_port`.
+    #[must_use]
+    pub const fn both(grpc_port: u16) -> Self {
+        Self::Both { grpc_port }
+    }
 }
 
 /// A running Hyper server instance.
@@ -267,7 +284,7 @@ impl HyperProcess {
     /// - The hyperd executable cannot be found
     /// - The callback listener cannot be created
     /// - The server fails to start
-    /// - Hyper doesn't connect back within the timeout (30 seconds)
+    /// - Hyper doesn't connect back within the timeout (60 seconds)
     ///
     /// # Example
     ///
@@ -1214,11 +1231,10 @@ impl Drop for HyperProcess {
     }
 }
 
-// SAFETY: `HyperProcess` owns its `std::process::Child` handle and (optionally)
-// a TCP connection. Both are themselves `Send`, and no field holds thread-local
-// state or a non-`Send` raw pointer. Ownership of a `HyperProcess` therefore
-// transfers cleanly across thread boundaries.
-unsafe impl Send for HyperProcess {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<HyperProcess>();
+};
 
 /// Special parameter key that disables default instance parameters when present.
 ///
@@ -1237,13 +1253,14 @@ const DEFAULT_LOG_CONFIG: &str = "file,json,all,hyperd,0";
 /// on Windows) has lower connect and round-trip latency but slower large streamed
 /// reads than TCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TransportMode {
     /// Use IPC (Unix domain sockets on Unix, named pipes on Windows).
-    #[default]
     Ipc,
 
     /// Use TCP/IP connections.
     /// Required when connecting from remote clients or when IPC is not available.
+    #[default]
     Tcp,
 }
 
@@ -1276,11 +1293,11 @@ pub enum TransportMode {
 ///
 /// // gRPC only (for Arrow-based queries)
 /// let mut params = Parameters::new();
-/// params.set_listen_mode(ListenMode::Grpc { port: 0 });
+/// params.set_listen_mode(ListenMode::grpc(0));
 ///
 /// // Both libpq and gRPC
 /// let mut params = Parameters::new();
-/// params.set_listen_mode(ListenMode::Both { grpc_port: 7484 });
+/// params.set_listen_mode(ListenMode::both(7484));
 /// ```
 ///
 /// # Example
@@ -1403,7 +1420,7 @@ impl Parameters {
     /// use hyperdb_api::{ListenMode, Parameters};
     ///
     /// let mut params = Parameters::new();
-    /// params.set_listen_mode(ListenMode::Grpc { port: 0 }); // Auto-assign port
+    /// params.set_listen_mode(ListenMode::grpc(0)); // Auto-assign port
     /// ```
     pub fn set_listen_mode(&mut self, mode: ListenMode) -> &mut Self {
         self.listen_mode = Some(mode);
@@ -1460,22 +1477,18 @@ mod tests {
             "tab.tcp://127.0.0.1:0"
         );
         assert_eq!(
-            tcp_listen_connection(ListenMode::Grpc { port: 7484 }),
+            tcp_listen_connection(ListenMode::grpc(7484)),
             "tcp.grpc://127.0.0.1:7484"
         );
         assert_eq!(
-            tcp_listen_connection(ListenMode::Both { grpc_port: 7484 }),
+            tcp_listen_connection(ListenMode::both(7484)),
             "tab.tcp://127.0.0.1:0,tcp.grpc://127.0.0.1:7484"
         );
     }
 
     #[test]
     fn tcp_listen_connection_never_names_localhost() {
-        for mode in [
-            ListenMode::LibPq,
-            ListenMode::Grpc { port: 1 },
-            ListenMode::Both { grpc_port: 1 },
-        ] {
+        for mode in [ListenMode::LibPq, ListenMode::grpc(1), ListenMode::both(1)] {
             assert!(
                 !tcp_listen_connection(mode).contains("localhost"),
                 "{mode:?} must bind a numeric address, not a name"

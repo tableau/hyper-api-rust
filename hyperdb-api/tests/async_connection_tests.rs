@@ -611,7 +611,7 @@ async fn copy_in_hyperbinary_on_grpc_is_feature_not_supported() {
 
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     let hyper = HyperProcess::new(None, Some(&params)).unwrap();
     let url = hyper.grpc_url().expect("gRPC URL");
     let conn = AsyncConnection::connect(&url, "", CreateMode::DoNotCreate)

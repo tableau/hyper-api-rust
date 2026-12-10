@@ -7,7 +7,7 @@
 //! authentication flow:
 //!
 //! 1. **OAuth Refresh Token** → used to obtain an OAuth Access Token (not modeled here;
-//!    it is a configuration input via [`AuthMode::RefreshToken`](super::config::AuthMode))
+//!    it is a configuration input via [`AuthMode::refresh_token`](super::config::AuthMode::refresh_token))
 //! 2. **OAuth Access Token** ([`OAuthToken`]) → obtained from Salesforce `/services/oauth2/token`
 //! 3. **DC JWT** ([`DataCloudToken`]) → obtained by exchanging the OAuth Access Token
 //!    at `/services/a360/token`, sent as `Authorization` header with every gRPC call
@@ -29,7 +29,7 @@ const DC_JWT_VALIDITY_BUFFER_SECS: i64 = 300;
 ///
 /// See: <https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_jwt_flow.htm>
 #[derive(Deserialize)]
-pub struct OAuthTokenResponse {
+pub(crate) struct OAuthTokenResponse {
     /// OAuth Access Token
     pub access_token: String,
 
@@ -73,7 +73,7 @@ impl std::fmt::Debug for OAuthTokenResponse {
 
 impl OAuthTokenResponse {
     /// Checks if the response contains an error.
-    pub fn check_error(&self) -> SalesforceAuthResult<()> {
+    pub(crate) fn check_error(&self) -> SalesforceAuthResult<()> {
         if let (Some(code), Some(desc)) = (&self.error, &self.error_description) {
             return Err(SalesforceAuthError::authorization(
                 code.clone(),
@@ -94,6 +94,7 @@ impl OAuthTokenResponse {
 /// Obtained from `/services/oauth2/token`. This token is exchanged for a
 /// DC JWT via `/services/a360/token`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct OAuthToken {
     /// OAuth Access Token value
     pub token: String,
@@ -134,7 +135,7 @@ impl OAuthToken {
     ///   `OAuthTokenResponse::check_error`).
     /// - Returns [`SalesforceAuthError::TokenParse`] if `response.access_token`
     ///   is empty, or if `response.instance_url` cannot be parsed as a URL.
-    pub fn from_response(response: OAuthTokenResponse) -> SalesforceAuthResult<Self> {
+    pub(crate) fn from_response(response: OAuthTokenResponse) -> SalesforceAuthResult<Self> {
         response.check_error()?;
 
         let instance_url = Url::parse(&response.instance_url)
@@ -169,7 +170,7 @@ impl OAuthToken {
 ///
 /// See: <https://developer.salesforce.com/docs/atlas.en-us.c360a_api.meta/c360a_api/c360a_getting_started_with_cdp.htm>
 #[derive(Deserialize)]
-pub struct DataCloudTokenResponse {
+pub(crate) struct DataCloudTokenResponse {
     /// DC JWT value
     pub access_token: String,
 
@@ -208,7 +209,7 @@ impl std::fmt::Debug for DataCloudTokenResponse {
 
 impl DataCloudTokenResponse {
     /// Checks if the response contains an error.
-    pub fn check_error(&self) -> SalesforceAuthResult<()> {
+    pub(crate) fn check_error(&self) -> SalesforceAuthResult<()> {
         if let (Some(code), Some(desc)) = (&self.error, &self.error_description) {
             return Err(SalesforceAuthError::authorization(
                 code.clone(),
@@ -271,7 +272,7 @@ impl DataCloudToken {
     /// - Returns [`SalesforceAuthError::TokenParse`] if `response.access_token`
     ///   is empty, or if `response.instance_url` cannot be parsed as a URL
     ///   (after prepending `https://` when the scheme is missing).
-    pub fn from_response(response: DataCloudTokenResponse) -> SalesforceAuthResult<Self> {
+    pub(crate) fn from_response(response: DataCloudTokenResponse) -> SalesforceAuthResult<Self> {
         response.check_error()?;
 
         let instance_url_with_scheme = if response.instance_url.starts_with("http://")
@@ -419,7 +420,8 @@ impl DataCloudToken {
 
         let payload_b64 = parts[1];
         let payload_bytes = base64_url_decode(payload_b64)?;
-        let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
+        let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)
+            .map_err(|e| SalesforceAuthError::from_json(&e))?;
 
         payload
             .get("audienceTenantId")

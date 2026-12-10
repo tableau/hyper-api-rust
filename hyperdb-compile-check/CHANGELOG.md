@@ -12,6 +12,10 @@ surface, and consumers should depend on `hyperdb-api-derive` instead.
 
 ## [Unreleased]
 
+### Changed
+
+- Removed redundant `unsafe impl Send`/`Sync` on `CompileTimeDb` and marked internal `pub mod`s as `#[doc(hidden)]`.
+
 ### Fixed
 
 - **SQL containing `$N` placeholders is now validated.** The dry-run executed

@@ -44,11 +44,8 @@ pub struct CompileTimeDb {
 // succeeds after the panicking thread releases the lock and a bad `query_as!`
 // site doesn't cascade.
 
-// SAFETY: `OnceLock` requires `Send`; safe because the `Mutex` guarantees
-// exclusive access — `CompileTimeDb` is never touched without holding the lock.
-unsafe impl Send for CompileTimeDb {}
-// SAFETY: `OnceLock` requires `Sync`; safe for the same reason as `Send` above.
-unsafe impl Sync for CompileTimeDb {}
+// `OnceLock<Mutex<CompileTimeDb>>` only requires `CompileTimeDb: Send`, which
+// the compiler derives automatically from its fields.
 
 /// Global storage: initialized at most once per proc-macro host process.
 ///

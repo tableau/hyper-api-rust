@@ -3,7 +3,7 @@
 
 #![allow(
     missing_docs,
-    reason = "internal crate; not published to crates.io. Docs are contributor-facing, covered in DEVELOPMENT.md."
+    reason = "internal crate; published to crates.io only as a dependency of hyperdb-api, not a public API. Docs are contributor-facing, covered in DEVELOPMENT.md."
 )]
 
 //! Client library for Hyper database.

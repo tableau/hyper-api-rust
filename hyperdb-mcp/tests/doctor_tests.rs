@@ -1199,12 +1199,6 @@ fn doctor_persistent_tilde_sources_match_runtime_and_preserve_cli_semantics() {
             persistent_environment: Some("~/data.hyper"),
             expected_source: "environment",
         },
-        Case {
-            label: "deprecated alias",
-            args: &["doctor", "--json", "--workspace", "~/data.hyper"],
-            persistent_environment: Some("~/ignored-environment.hyper"),
-            expected_source: "deprecated_alias",
-        },
     ];
     let mut failures = Vec::new();
 
@@ -1295,11 +1289,6 @@ fn doctor_persistent_tilde_sources_match_runtime_and_preserve_cli_semantics() {
                 daemon_state(&report)
             ));
         }
-        if case.expected_source == "deprecated_alias"
-            && !has_warning_code(&report, "deprecated_persistent_alias")
-        {
-            failures.push("deprecated alias omitted its typed warning".to_owned());
-        }
         if snapshot_tree(&sandbox.root) != before {
             failures.push(format!("{} changed the isolated filesystem", case.label));
         }
@@ -1359,31 +1348,17 @@ fn doctor_persistent_tilde_sources_match_runtime_and_preserve_cli_semantics() {
         ));
     }
 
-    let conflicts = [
-        (
-            "ephemeral/path conflict",
-            &[
-                "doctor",
-                "--json",
-                "--ephemeral-only",
-                "--persistent-db",
-                "~/data.hyper",
-            ][..],
-            "error: --ephemeral-only is incompatible with --persistent-db / --workspace\n",
-        ),
-        (
-            "preferred/deprecated conflict",
-            &[
-                "doctor",
-                "--json",
-                "--persistent-db",
-                "~/data.hyper",
-                "--workspace",
-                "~/other.hyper",
-            ][..],
-            "error: Both --persistent-db and --workspace were supplied. --workspace is a deprecated alias; pass only --persistent-db.\n",
-        ),
-    ];
+    let conflicts = [(
+        "ephemeral/path conflict",
+        &[
+            "doctor",
+            "--json",
+            "--ephemeral-only",
+            "--persistent-db",
+            "~/data.hyper",
+        ][..],
+        "error: --ephemeral-only is incompatible with --persistent-db\n",
+    )];
     for (label, args, expected_stderr) in conflicts {
         let output = sandbox.run_with_options(
             args,

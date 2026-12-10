@@ -95,6 +95,7 @@ use crate::connection::Connection;
 
 /// Outcome of a single KV write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SetOutcome {
     /// `true` if the key did not previously exist (insert); `false` if an
     /// existing value was overwritten.
@@ -103,6 +104,7 @@ pub struct SetOutcome {
 
 /// Outcome of a batch KV write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BatchSetOutcome {
     /// Number of keys newly inserted.
     pub created: usize,
@@ -112,6 +114,7 @@ pub struct BatchSetOutcome {
 
 /// Outcome of a guarded batch write (`set_batch_if_absent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BatchGuardOutcome {
     /// Number of keys newly inserted.
     pub written: usize,

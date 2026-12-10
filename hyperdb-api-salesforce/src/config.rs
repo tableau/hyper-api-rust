@@ -12,7 +12,10 @@ use crate::error::{SalesforceAuthError, SalesforceAuthResult};
 
 /// Authentication mode for obtaining an OAuth Access Token from Salesforce.
 #[derive(Clone)]
-pub enum AuthMode {
+pub struct AuthMode(pub(crate) AuthModeInner);
+
+#[derive(Clone)]
+pub(crate) enum AuthModeInner {
     /// Username + password authentication (OAuth password grant).
     ///
     /// Requires `client_secret` to be set in the config.
@@ -54,11 +57,12 @@ pub enum AuthMode {
 
 impl AuthMode {
     /// Creates a password authentication mode.
+    #[must_use]
     pub fn password(username: impl Into<String>, password: impl Into<String>) -> Self {
-        AuthMode::Password {
+        AuthMode(AuthModeInner::Password {
             username: username.into(),
             password: Zeroizing::new(password.into()),
-        }
+        })
     }
 
     /// Creates a private key authentication mode from a PEM-encoded private key.
@@ -95,44 +99,49 @@ impl AuthMode {
             ))
         })?;
 
-        Ok(AuthMode::PrivateKey {
+        Ok(AuthMode(AuthModeInner::PrivateKey {
             username: username.into(),
             private_key: Box::new(private_key),
-        })
+        }))
     }
 
     /// Creates an OAuth Refresh Token authentication mode.
+    #[must_use]
     pub fn refresh_token(refresh_token: impl Into<String>) -> Self {
-        AuthMode::RefreshToken {
+        AuthMode(AuthModeInner::RefreshToken {
             refresh_token: Zeroizing::new(refresh_token.into()),
-        }
+        })
     }
 
     /// Returns the username if applicable to this auth mode.
     #[must_use]
     pub fn username(&self) -> Option<&str> {
-        match self {
-            AuthMode::Password { username, .. } => Some(username),
-            AuthMode::PrivateKey { username, .. } => Some(username),
-            AuthMode::RefreshToken { .. } => None,
+        match &self.0 {
+            AuthModeInner::Password { username, .. } => Some(username),
+            AuthModeInner::PrivateKey { username, .. } => Some(username),
+            AuthModeInner::RefreshToken { .. } => None,
         }
+    }
+
+    pub(crate) fn inner(&self) -> &AuthModeInner {
+        &self.0
     }
 }
 
 impl std::fmt::Debug for AuthMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AuthMode::Password { username, .. } => f
+        match &self.0 {
+            AuthModeInner::Password { username, .. } => f
                 .debug_struct("Password")
                 .field("username", username)
                 .field("password", &"[REDACTED]")
                 .finish(),
-            AuthMode::PrivateKey { username, .. } => f
+            AuthModeInner::PrivateKey { username, .. } => f
                 .debug_struct("PrivateKey")
                 .field("username", username)
                 .field("private_key", &"[REDACTED]")
                 .finish(),
-            AuthMode::RefreshToken { .. } => f
+            AuthModeInner::RefreshToken { .. } => f
                 .debug_struct("RefreshToken")
                 .field("refresh_token", &"[REDACTED]")
                 .finish(),
@@ -229,7 +238,7 @@ impl SalesforceAuthConfig {
         login_url: impl AsRef<str>,
         client_id: impl Into<String>,
     ) -> SalesforceAuthResult<Self> {
-        let login_url = Url::parse(login_url.as_ref())?;
+        let login_url = Url::parse(login_url.as_ref()).map_err(SalesforceAuthError::from_url)?;
 
         // Validate the URL has a scheme and host
         if login_url.scheme() != "https" && login_url.scheme() != "http" {
@@ -315,15 +324,15 @@ impl SalesforceAuthConfig {
             .as_ref()
             .ok_or_else(|| SalesforceAuthError::config("auth_mode is required"))?;
 
-        match auth_mode {
-            AuthMode::Password { .. } | AuthMode::RefreshToken { .. } => {
+        match auth_mode.inner() {
+            AuthModeInner::Password { .. } | AuthModeInner::RefreshToken { .. } => {
                 if self.client_secret.is_none() {
                     return Err(SalesforceAuthError::config(
                         "client_secret is required for Password and RefreshToken auth modes",
                     ));
                 }
             }
-            AuthMode::PrivateKey { .. } => {
+            AuthModeInner::PrivateKey { .. } => {
                 if self.client_secret.is_some() {
                     tracing::warn!(
                         "client_secret is set but not used for PrivateKey (JWT Bearer) mode"

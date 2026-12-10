@@ -778,6 +778,7 @@ fn run_transport_benchmark(
             }
         }
         TransportMode::Tcp => "TCP",
+        _ => "Other",
     };
 
     println!("\n--- {mode_name} Mode ---");
@@ -854,7 +855,7 @@ fn run_tcp_vs_grpc_query_benchmark(row_count: i64, _db_path: &str) -> Result<()>
     let grpc_port = bind_ephemeral_port()?;
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(hyperdb_api::ListenMode::Both { grpc_port });
+    params.set_listen_mode(hyperdb_api::ListenMode::both(grpc_port));
     // Force TCP for the libpq side so host:port endpoints work cleanly.
     params.set_transport_mode(TransportMode::Tcp);
     let hyper = HyperProcess::new(None, Some(&params))?;

@@ -29,9 +29,6 @@ hyperdb-api = { path = "../hyperdb-api", version = "=1.0.0-rc.7" }
 parking_lot = "0.12"
 tempfile = "3.20"
 
-[dev-dependencies]
-tempfile = "3.20"
-
 # Mirrors the root `[workspace.lints]` tables. This crate declares its own
 # `[workspace]` so it can build standalone, which means it *cannot* inherit
 # them with `lints.workspace = true` — the duplication is forced.

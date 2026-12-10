@@ -63,6 +63,7 @@ use crate::table_definition::TableDefinition;
 /// `self` by value, so reusing a finished inserter is a compile error. To
 /// insert a second batch, construct a new `AsyncInserter`.
 #[derive(Debug)]
+#[must_use]
 pub struct AsyncInserter<'conn> {
     connection: &'conn AsyncConnection,
     table_def: TableDefinition,
@@ -239,7 +240,12 @@ impl<'conn> AsyncInserter<'conn> {
                 .map(|c| c.name.as_str())
                 .collect();
             let table_name = self.table_def.qualified_name();
-            self.writer = Some(client.copy_in(&table_name, &columns).await?);
+            self.writer = Some(
+                client
+                    .copy_in(&table_name, &columns)
+                    .await
+                    .map_err(Error::from_core)?,
+            );
         }
         if let Some(buffer) = self.chunk.take()
             && let Some(writer) = self.writer.as_mut()
@@ -248,8 +254,11 @@ impl<'conn> AsyncInserter<'conn> {
             // does. `send` would only append to the connection's write buffer,
             // which nothing drains until `finish`, so the whole COPY payload
             // would pile up in client memory.
-            writer.send_direct(&buffer).await?;
-            writer.flush_stream().await?;
+            writer
+                .send_direct(&buffer)
+                .await
+                .map_err(Error::from_core)?;
+            writer.flush_stream().await.map_err(Error::from_core)?;
             self.chunk_count += 1;
         }
         Ok(())
@@ -289,11 +298,11 @@ impl<'conn> AsyncInserter<'conn> {
         let mut trailer_buf = BytesMut::with_capacity(2);
         copy::write_trailer(&mut trailer_buf);
         if let Some(writer) = self.writer.as_mut() {
-            writer.send(&trailer_buf).await?;
+            writer.send(&trailer_buf).await.map_err(Error::from_core)?;
         }
 
         let rows = if let Some(writer) = self.writer.take() {
-            writer.finish().await?
+            writer.finish().await.map_err(Error::from_core)?
         } else {
             0
         };

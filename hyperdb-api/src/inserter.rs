@@ -96,6 +96,7 @@ const CHUNK_ROW_LIMIT: usize = 64_000;
 /// }
 /// ```
 #[derive(Debug)]
+#[must_use]
 pub struct Inserter<'conn> {
     connection: &'conn Connection,
     table_def: TableDefinition,
@@ -482,15 +483,19 @@ impl<'conn> Inserter<'conn> {
                 .map(|c| c.name.as_str())
                 .collect();
             let table_name = self.table_def.qualified_name();
-            self.writer = Some(client.copy_in(&table_name, &columns)?);
+            self.writer = Some(
+                client
+                    .copy_in(&table_name, &columns)
+                    .map_err(Error::from_core)?,
+            );
         }
 
         // Write the chunk directly to the socket, avoiding a full-chunk memcpy
         // into the connection's write buffer. flush_stream ensures the data
         // reaches the server before we return.
         if let Some(ref mut writer) = self.writer {
-            writer.send_direct(&buffer)?;
-            writer.flush_stream()?;
+            writer.send_direct(&buffer).map_err(Error::from_core)?;
+            writer.flush_stream().map_err(Error::from_core)?;
         }
 
         debug!(
@@ -712,7 +717,11 @@ impl<'conn> Inserter<'conn> {
                 .map(|c| c.name.as_str())
                 .collect();
             let table_name = self.table_def.qualified_name();
-            self.writer = Some(client.copy_in(&table_name, &columns)?);
+            self.writer = Some(
+                client
+                    .copy_in(&table_name, &columns)
+                    .map_err(Error::from_core)?,
+            );
         }
 
         // At this point, writer must exist since we have rows
@@ -723,20 +732,21 @@ impl<'conn> Inserter<'conn> {
 
         // If we have buffered data that hasn't been sent yet
         if !self.chunk.is_empty() {
-            writer.send(self.chunk.buffer())?;
+            writer.send(self.chunk.buffer()).map_err(Error::from_core)?;
         }
 
         // Write and send the COPY trailer
         let mut trailer_buf = BytesMut::with_capacity(2);
         copy::write_trailer(&mut trailer_buf);
-        writer.send(&trailer_buf)?;
+        writer.send(&trailer_buf).map_err(Error::from_core)?;
 
         // Finish the COPY operation
         let rows = self
             .writer
             .take()
             .map(hyperdb_api_core::client::CopyInWriter::finish)
-            .transpose()?
+            .transpose()
+            .map_err(Error::from_core)?
             .unwrap_or(0);
 
         let duration_ms = u64::try_from(self.start_time.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -807,6 +817,7 @@ impl<'conn> Inserter<'conn> {
 /// let full_name = ColumnMapping::with_expression("full_name", "first_name || ' ' || last_name");
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 #[must_use = "ColumnMapping represents a column configuration that should not be discarded. Use it when defining inserter column mappings"]
 pub struct ColumnMapping {
     /// The name of the target column.
@@ -1536,16 +1547,12 @@ pub struct InsertChunk {
     column_nullable: Vec<bool>,
 }
 
-// SAFETY: Every field of `InsertChunk` (`BytesMut`, `bool`, `usize`,
-// `Vec<bool>`) is itself `Send`, and none of them hold raw pointers or
-// thread-local state. The manual `unsafe impl` exists only because the
-// auto-trait derivation is conservative for this struct's compilation context;
-// the compound type has no `!Send` components.
-unsafe impl Send for InsertChunk {}
-// SAFETY: Same reasoning as the `Send` impl above — all fields are `Sync`
-// and there is no interior mutability crossing a `&InsertChunk` boundary,
-// so sharing `&InsertChunk` across threads is sound.
-unsafe impl Sync for InsertChunk {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    assert_send::<InsertChunk>();
+    assert_sync::<InsertChunk>();
+};
 
 impl InsertChunk {
     /// Creates a new empty chunk with the given schema.
@@ -2116,7 +2123,11 @@ impl<'conn> ChunkSender<'conn> {
                 .iter()
                 .map(std::string::String::as_str)
                 .collect();
-            *writer_guard = Some(client.copy_in(&self.table_name, &columns)?);
+            *writer_guard = Some(
+                client
+                    .copy_in(&self.table_name, &columns)
+                    .map_err(Error::from_core)?,
+            );
         }
 
         // Handle headers: only first chunk should have header in the COPY stream
@@ -2142,8 +2153,8 @@ impl<'conn> ChunkSender<'conn> {
         // into the connection's write buffer. flush_stream ensures the data
         // reaches the server before we return.
         if let Some(ref mut writer) = *writer_guard {
-            writer.send_direct(data_to_send)?;
-            writer.flush_stream()?;
+            writer.send_direct(data_to_send).map_err(Error::from_core)?;
+            writer.flush_stream().map_err(Error::from_core)?;
         }
 
         // Update counters (lock already released for these atomic ops)
@@ -2202,10 +2213,10 @@ impl<'conn> ChunkSender<'conn> {
 
         // Need to get mutable access to send trailer
         let mut writer = writer;
-        writer.send(&trailer_buf)?;
+        writer.send(&trailer_buf).map_err(Error::from_core)?;
 
         // Finish the COPY operation
-        let rows = writer.finish()?;
+        let rows = writer.finish().map_err(Error::from_core)?;
 
         info!(
             target: "hyperdb_api",

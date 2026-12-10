@@ -196,7 +196,7 @@ impl MetadataFields {
 // --- Table lifecycle --------------------------------------------------------
 
 /// Column specification shared by [`ensure_exists`] and
-/// [`ensure_exists_in_database`]. Kept as a single string constant so
+/// [`ensure_exists_in`]. Kept as a single string constant so
 /// the two DDL paths cannot drift out of sync.
 const CATALOG_COLUMNS: &str = "(\
      table_name         TEXT NOT NULL, \
@@ -265,17 +265,6 @@ pub fn ensure_exists_in(engine: &Engine, target_db: Option<&str>) -> Result<(), 
 /// Same as [`ensure_exists_in`].
 pub fn ensure_exists(engine: &Engine) -> Result<(), McpError> {
     ensure_exists_in(engine, None)
-}
-
-/// Backward-compatible wrapper for the old `ensure_exists_in_database`
-/// name. Delegates to [`ensure_exists_in`].
-///
-/// # Errors
-///
-/// Same as [`ensure_exists_in`].
-#[deprecated(since = "0.2.0", note = "use ensure_exists_in(engine, Some(db_alias))")]
-pub fn ensure_exists_in_database(engine: &Engine, db_alias: &str) -> Result<(), McpError> {
-    ensure_exists_in(engine, Some(db_alias))
 }
 
 // --- Reads ------------------------------------------------------------------

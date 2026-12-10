@@ -727,20 +727,21 @@ impl GrpcClient {
     fn build_attached_databases(&self) -> Vec<AttachedDatabase> {
         if let Some(db_path) = &self.config.database {
             debug!(db_path = %db_path, "Attaching database for query");
-            // Check if it's a JSON array (multiple databases)
-            if db_path.starts_with('[') {
-                // Parse JSON - for now just use as single database
-                // TODO: Implement proper JSON parsing for multiple databases
-                vec![AttachedDatabase {
-                    path: db_path.clone(),
-                    alias: String::new(), // Empty alias means use default
-                }]
-            } else {
-                vec![AttachedDatabase {
-                    path: db_path.clone(),
-                    alias: String::new(), // Empty alias means use default
-                }]
+            if db_path.starts_with('[')
+                && let Ok(paths) = serde_json::from_str::<Vec<String>>(db_path)
+            {
+                return paths
+                    .into_iter()
+                    .map(|path| AttachedDatabase {
+                        path,
+                        alias: String::new(),
+                    })
+                    .collect();
             }
+            vec![AttachedDatabase {
+                path: db_path.clone(),
+                alias: String::new(), // Empty alias means use default
+            }]
         } else {
             debug!("No database configured on gRPC client — query will run without attachment");
             vec![]

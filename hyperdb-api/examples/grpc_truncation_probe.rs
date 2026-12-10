@@ -48,7 +48,7 @@ fn main() -> hyperdb_api::Result<()> {
     let grpc_port = bind_ephemeral_port();
     let mut params = Parameters::new();
     params.set("log_dir", "test_results/bench_probe");
-    params.set_listen_mode(ListenMode::Both { grpc_port });
+    params.set_listen_mode(ListenMode::both(grpc_port));
 
     let hyper = HyperProcess::new(None, Some(&params))?;
     let grpc_url = hyper

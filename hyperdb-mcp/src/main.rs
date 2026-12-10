@@ -56,11 +56,6 @@ struct Cli {
     #[arg(long, global = true)]
     persistent_db: Option<String>,
 
-    /// DEPRECATED alias for `--persistent-db`. Will be removed in a
-    /// future release.
-    #[arg(long, global = true, hide = true)]
-    workspace: Option<String>,
-
     /// Skip opening any persistent database. The session has only the
     /// local database plus any user-attached databases. Disables
     /// `save_query` persistence (queries fall back to session storage).
@@ -83,35 +78,19 @@ struct Cli {
 
 impl Cli {
     fn validate_persistent_options(&self) -> Result<(), &'static str> {
-        if self.ephemeral_only && (self.persistent_db.is_some() || self.workspace.is_some()) {
-            return Err("--ephemeral-only is incompatible with --persistent-db / --workspace");
-        }
-        if self.persistent_db.is_some() && self.workspace.is_some() {
-            return Err("Both --persistent-db and --workspace were supplied. \
-                 --workspace is a deprecated alias; pass only --persistent-db.");
+        if self.ephemeral_only && self.persistent_db.is_some() {
+            return Err("--ephemeral-only is incompatible with --persistent-db");
         }
         Ok(())
     }
 
-    /// Translate the deprecated `--workspace` flag to `--persistent-db`,
-    /// emitting a one-time deprecation warning, and resolve the final
-    /// persistent path according to the precedence rules in
-    /// [`paths::resolve_persistent_db_path`]. Returns `None` only when
-    /// `--ephemeral-only` is set.
-    ///
-    /// Errors out if both `--persistent-db` and `--workspace` are
-    /// supplied — there's no sensible "winner", so be loud about it.
+    /// Resolve the final persistent path according to the precedence rules in
+    /// [`paths::resolve_persistent_db_path_with_source`]. Returns `None` only
+    /// when `--ephemeral-only` is set.
     fn resolve_persistent_path(&self) -> Result<Option<std::path::PathBuf>, &'static str> {
         self.validate_persistent_options()?;
-        if self.workspace.is_some() {
-            eprintln!(
-                "warning: --workspace is deprecated; use --persistent-db instead. \
-                 The old flag will be removed in a future release."
-            );
-        }
         Ok(paths::resolve_persistent_db_path_with_source(
             self.persistent_db.as_deref(),
-            self.workspace.as_deref(),
             self.ephemeral_only,
         )
         .observed_path)
@@ -184,7 +163,6 @@ fn run_doctor_mode(cli: &Cli, json: bool) -> Result<(), Box<dyn std::error::Erro
     }
     let report = diagnostics::collect_doctor_report(DoctorOptions {
         persistent_db: cli.persistent_db.as_deref(),
-        deprecated_workspace: cli.workspace.as_deref(),
         ephemeral_only: cli.ephemeral_only,
         read_only: cli.read_only,
         no_daemon: cli.no_daemon,
@@ -246,7 +224,7 @@ async fn run_mcp_mode(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
     let log_dir = resolve_log_dir(persistent_str.as_deref());
-    if let Err(e) = std::fs::create_dir_all(&log_dir) {
+    if let Err(e) = crate::daemon::state_perms::ensure_owner_only_dir(&log_dir) {
         eprintln!(
             "warning: failed to create log directory {}: {e} — client logs will go to stderr only",
             log_dir.display()

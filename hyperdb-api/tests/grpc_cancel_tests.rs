@@ -18,10 +18,10 @@
 //! 2. The gRPC channel survives a cancel RPC: follow-up queries on the
 //!    same `GrpcConnection` succeed. Regressions in metadata handling or
 //!    channel reuse would show up as corrupted follow-ups.
-//! 3. Both the sync (`GrpcConnection`) and async (`GrpcConnectionAsync`)
+//! 3. Both the sync (`GrpcConnection`) and async (`AsyncGrpcConnection`)
 //!    wrappers call the underlying client correctly.
 
-use hyperdb_api::grpc::{GrpcConfig, GrpcConnection, GrpcConnectionAsync};
+use hyperdb_api::grpc::{AsyncGrpcConnection, GrpcConfig, GrpcConnection};
 use hyperdb_api::{HyperProcess, ListenMode, Parameters, Result};
 
 /// Spins up `hyperd` with gRPC enabled and returns the bound URL. The
@@ -29,7 +29,7 @@ use hyperdb_api::{HyperProcess, ListenMode, Parameters, Result};
 fn grpc_hyperd() -> Result<(HyperProcess, String)> {
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     let hyper = HyperProcess::new(None, Some(&params))?;
     let url = hyper
         .grpc_url()
@@ -100,7 +100,7 @@ fn cancel_query_sync_does_not_poison_the_channel() -> Result<()> {
 fn cancel_query_async_does_not_poison_the_channel() -> Result<()> {
     let (hyper, url) = grpc_hyperd()?;
 
-    // `GrpcConnectionAsync` needs a tokio runtime to drive its futures.
+    // `AsyncGrpcConnection` needs a tokio runtime to drive its futures.
     // Use a current-thread runtime to keep the test simple and avoid
     // spawning extra worker threads we don't need.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -110,7 +110,7 @@ fn cancel_query_async_does_not_poison_the_channel() -> Result<()> {
 
     runtime.block_on(async {
         let config = GrpcConfig::new(&url);
-        let mut conn = GrpcConnectionAsync::connect_with_config(config).await?;
+        let mut conn = AsyncGrpcConnection::connect_with_config(config).await?;
 
         let cancel_result = conn.cancel_query("test-synthetic-query-id").await;
         match &cancel_result {

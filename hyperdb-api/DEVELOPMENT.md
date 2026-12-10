@@ -38,7 +38,7 @@ Each layer has clear responsibilities:
 | `transport.rs` | Internal `Transport` enum, endpoint auto-detection |
 | `result.rs` | `Rowset`, `Row`, `RowIterator`, streaming |
 | `inserter.rs` | `Inserter`, `InsertChunk`, `ChunkSender` |
-| `grpc_connection.rs` | `GrpcConnection` / `GrpcConnectionAsync` |
+| `grpc_connection.rs` | `GrpcConnection` / `AsyncGrpcConnection` |
 | `process.rs` | `HyperProcess` — spawns/manages `hyperd` |
 | `proofs.rs` | Kani formal verification harnesses |
 

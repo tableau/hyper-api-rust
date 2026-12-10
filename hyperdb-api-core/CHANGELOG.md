@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Added `#[non_exhaustive]` to `TransferMode`, re-exported `GeographyBinaryFormat` and `GeographyFormat` from `types`, and implemented JSON array parsing for `GrpcConfig::database` in `GrpcClient`.
 - **`client::tls` is reshaped around libpq `sslmode`** (BREAKING).
   `TlsConfig::new` takes the `TlsMode`; `ca_cert` is now `root_cert`;
   `TlsMode::VerifyCA` is now `TlsMode::VerifyCa`; `TlsConfig`'s fields are

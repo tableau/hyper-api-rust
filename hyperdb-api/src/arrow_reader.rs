@@ -115,7 +115,9 @@ impl<'conn> ArrowReader<'conn> {
                 "ArrowReader requires a TCP connection. Use Connection::execute_query_to_arrow() for gRPC."
             )
         })?;
-        Ok(client.copy_out(&copy_query)?)
+        client
+            .copy_out(&copy_query)
+            .map_err(crate::Error::from_core)
     }
 
     /// Exports an entire table to Arrow IPC stream format.

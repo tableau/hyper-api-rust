@@ -13,16 +13,15 @@
 //! this test aborts the thread instead of returning.
 
 use hyperdb_api_salesforce::{AuthMode, DataCloudTokenProvider, SalesforceAuthConfig};
-use zeroize::Zeroizing;
 
 #[test]
 fn provider_construction_installs_a_crypto_provider() {
     let config = SalesforceAuthConfig::new("https://login.salesforce.com", "test-client-id")
         .expect("a well-formed https login URL is valid")
-        .auth_mode(AuthMode::Password {
-            username: "nobody@example.com".to_owned(),
-            password: Zeroizing::new("not-a-real-password".to_owned()),
-        })
+        .auth_mode(AuthMode::password(
+            "nobody@example.com",
+            "not-a-real-password",
+        ))
         .client_secret("not-a-real-secret");
 
     // Builds the HTTP client. Reaching `Ok` at all is the assertion; no

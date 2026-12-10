@@ -16,6 +16,7 @@ use super::proto::hyper_service::query_param::TransferMode as ProtoTransferMode;
 /// This is the crate's own enum rather than the generated protobuf one, so
 /// regenerating the proto does not change the public API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TransferMode {
     /// All results arrive in the `ExecuteQuery` response (simple; subject to
     /// the server's 100 s timeout).

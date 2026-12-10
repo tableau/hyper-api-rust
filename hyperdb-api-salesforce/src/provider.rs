@@ -22,7 +22,7 @@ use reqwest::Client as HttpClient;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use crate::config::{AuthMode, SalesforceAuthConfig};
+use crate::config::SalesforceAuthConfig;
 use crate::error::{SalesforceAuthError, SalesforceAuthResult};
 use crate::jwt::build_jwt_assertion;
 use crate::token::{DataCloudToken, DataCloudTokenResponse, OAuthToken, OAuthTokenResponse};
@@ -321,8 +321,9 @@ impl DataCloudTokenProvider {
         let mut form_data = HashMap::new();
         form_data.insert("client_id", self.config.client_id.clone());
 
-        match auth_mode {
-            AuthMode::Password { username, password } => {
+        use crate::config::AuthModeInner;
+        match auth_mode.inner() {
+            AuthModeInner::Password { username, password } => {
                 info!(username = %username, "Fetching OAuth Access Token via password grant");
                 form_data.insert("grant_type", "password".to_string());
                 form_data.insert("username", username.clone());
@@ -333,7 +334,7 @@ impl DataCloudTokenProvider {
                 }
             }
 
-            AuthMode::PrivateKey {
+            AuthModeInner::PrivateKey {
                 username,
                 private_key,
             } => {
@@ -353,7 +354,7 @@ impl DataCloudTokenProvider {
                 form_data.insert("assertion", assertion);
             }
 
-            AuthMode::RefreshToken { refresh_token } => {
+            AuthModeInner::RefreshToken { refresh_token } => {
                 info!("Fetching OAuth Access Token via OAuth Refresh Token");
                 form_data.insert("grant_type", "refresh_token".to_string());
                 form_data.insert("refresh_token", refresh_token.as_str().to_string());
@@ -371,7 +372,10 @@ impl DataCloudTokenProvider {
         debug!(url = %token_url, "Requesting OAuth Access Token");
 
         let response = self.post_with_retry(&token_url, &form_data).await?;
-        let response_text = response.text().await?;
+        let response_text = response
+            .text()
+            .await
+            .map_err(|e| SalesforceAuthError::from_reqwest(&e))?;
 
         // The body carries the access token; log only its size.
         debug!(
@@ -435,7 +439,10 @@ impl DataCloudTokenProvider {
         debug!(url = %exchange_url, "Exchanging OAuth Access Token for DC JWT");
 
         let response = self.post_with_retry(&exchange_url, &form_data).await?;
-        let response_text = response.text().await?;
+        let response_text = response
+            .text()
+            .await
+            .map_err(|e| SalesforceAuthError::from_reqwest(&e))?;
 
         // The body carries the DC JWT; log only its size.
         debug!(bytes = response_text.len(), "DC JWT response received");

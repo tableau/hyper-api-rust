@@ -56,6 +56,7 @@ use hyperdb_api_core::client::tls::{TlsConfig, TlsMode};
 /// # }
 /// ```
 #[derive(Clone)]
+#[must_use]
 pub struct ConnectionBuilder {
     endpoint: String,
     database: Option<PathBuf>,
@@ -136,7 +137,6 @@ impl ConnectionBuilder {
     }
 
     /// Sets the database path.
-    #[must_use]
     pub fn database(mut self, path: impl AsRef<Path>) -> Self {
         self.database = Some(path.as_ref().to_path_buf());
         self
@@ -145,7 +145,6 @@ impl ConnectionBuilder {
     /// Sets the database creation mode.
     ///
     /// Default is `CreateMode::DoNotCreate`.
-    #[must_use]
     pub fn create_mode(mut self, mode: CreateMode) -> Self {
         self.create_mode = mode;
         self
@@ -154,21 +153,18 @@ impl ConnectionBuilder {
     /// Sets the username for authentication.
     ///
     /// Default is "`tableau_internal_user`".
-    #[must_use]
     pub fn user(mut self, user: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self
     }
 
     /// Sets the password for authentication.
-    #[must_use]
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self
     }
 
     /// Sets the login timeout (TCP connections only).
-    #[must_use]
     pub fn login_timeout(mut self, timeout: Duration) -> Self {
         self.login_timeout = Some(timeout);
         self
@@ -189,7 +185,6 @@ impl ConnectionBuilder {
     /// # Errors
     ///
     /// [`build`](Self::build) returns an error if `timeout` is zero.
-    #[must_use]
     pub fn query_timeout(mut self, timeout: Duration) -> Self {
         self.query_timeout = Some(timeout);
         self
@@ -200,14 +195,12 @@ impl ConnectionBuilder {
     /// This appears in server logs and can be used for monitoring. It is sent
     /// on TCP, Unix-socket and named-pipe connections; a gRPC connection has
     /// no equivalent and ignores it.
-    #[must_use]
     pub fn application_name(mut self, name: impl Into<String>) -> Self {
         self.application_name = Some(name.into());
         self
     }
 
     /// Convenience method to set user and password at once.
-    #[must_use]
     pub fn auth(mut self, user: impl Into<String>, password: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self.password = Some(password.into());
@@ -215,7 +208,6 @@ impl ConnectionBuilder {
     }
 
     /// Convenience method to create a new database.
-    #[must_use]
     pub fn create_new_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::Create;
@@ -223,7 +215,6 @@ impl ConnectionBuilder {
     }
 
     /// Convenience method to create database if it doesn't exist.
-    #[must_use]
     pub fn create_or_open_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::CreateIfNotExists;
@@ -231,7 +222,6 @@ impl ConnectionBuilder {
     }
 
     /// Convenience method to open an existing database.
-    #[must_use]
     pub fn open_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::DoNotCreate;
@@ -280,7 +270,6 @@ impl ConnectionBuilder {
     ///     Ok(())
     /// }
     /// ```
-    #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
         self
@@ -303,7 +292,6 @@ impl ConnectionBuilder {
     /// password. Applies to TCP, Unix-socket and named-pipe connections; a gRPC
     /// endpoint has no password exchange, so it is rejected with
     /// [`Error::FeatureNotSupported`] when this is on.
-    #[must_use]
     pub fn require_scram_sha256(mut self, require: bool) -> Self {
         self.require_scram_sha256 = require;
         self
@@ -331,7 +319,6 @@ impl ConnectionBuilder {
     ///     Ok(())
     /// }
     /// ```
-    #[must_use]
     pub fn transfer_mode(mut self, mode: crate::grpc::TransferMode) -> Self {
         self.transfer_mode = Some(mode);
         self
@@ -403,7 +390,8 @@ impl ConnectionBuilder {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
 
-        let client = hyperdb_api_core::client::Client::connect(&config)?;
+        let client =
+            hyperdb_api_core::client::Client::connect(&config).map_err(Error::from_core)?;
 
         let conn = Connection::from_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {
@@ -462,7 +450,8 @@ impl ConnectionBuilder {
             .map(|p| p.to_string_lossy().to_string());
 
         // Connect via Unix socket
-        let client = hyperdb_api_core::client::Client::connect_unix(&socket_path, &config)?;
+        let client = hyperdb_api_core::client::Client::connect_unix(&socket_path, &config)
+            .map_err(Error::from_core)?;
 
         let conn = Connection::from_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {
@@ -521,7 +510,8 @@ impl ConnectionBuilder {
             .map(|p| p.to_string_lossy().to_string());
 
         // Connect via Named Pipe
-        let client = hyperdb_api_core::client::Client::connect_named_pipe(&pipe_path, &config)?;
+        let client = hyperdb_api_core::client::Client::connect_named_pipe(&pipe_path, &config)
+            .map_err(Error::from_core)?;
 
         let conn = Connection::from_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {

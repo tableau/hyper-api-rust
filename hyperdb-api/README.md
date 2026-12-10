@@ -164,7 +164,7 @@ Start Hyper with gRPC enabled:
 use hyperdb_api::{HyperProcess, ListenMode, Parameters};
 
 let mut params = Parameters::new();
-params.set_listen_mode(ListenMode::Both { grpc_port: 7484 });
+params.set_listen_mode(ListenMode::both(7484));
 let hyper = HyperProcess::new(None, Some(&params))?;
 ```
 

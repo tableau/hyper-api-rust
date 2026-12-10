@@ -220,7 +220,7 @@ The shared daemon is the bigger win for users running multiple AI clients (Claud
 | Mode | Flag | Behavior |
 |---|---|---|
 | **Default** | *(none)* | Ephemeral local database in `$TMPDIR/hyperdb-mcp-<pid>-<n>/scratch.hyper` + persistent attachment at the platform data dir (e.g. `~/Library/Application Support/hyperdb/workspace.hyper` on macOS). |
-| **Custom persistent path** | `--persistent-db <PATH>` | Same as default but the persistent file lives at `<PATH>`. The deprecated `--workspace <PATH>` is accepted as an alias with a stderr warning. |
+| **Custom persistent path** | `--persistent-db <PATH>` | Same as default but the persistent file lives at `<PATH>`. |
 | **Ephemeral-only** | `--ephemeral-only` | No persistent attachment; the session has only the local database plus any user-attached databases via `attach_database`. Saved queries fall back to in-memory storage and disappear when the session ends. |
 
 `HYPERDB_PERSISTENT_DB` overrides the default persistent path the same way `--persistent-db` does.
@@ -1077,10 +1077,6 @@ Options:
   --read-only             Guard all load/mutation tools and writable/create attachment;
                           read-only attachment, unwatch, and all export formats stay allowed
   --no-daemon             Disable the shared daemon and spawn a private hyperd
-
-Deprecated:
-  --workspace <PATH>      Old name for --persistent-db. Still accepted, emits a
-                          stderr warning, and will be removed in a future release.
 
 Daemon subcommand:
   hyperdb-mcp daemon                          Start in the foreground; the health channel is a

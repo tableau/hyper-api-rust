@@ -43,6 +43,7 @@ use hyperdb_api_core::client::{AsyncClient, Config};
 /// }
 /// ```
 #[derive(Clone)]
+#[must_use]
 pub struct AsyncConnectionBuilder {
     endpoint: String,
     database: Option<PathBuf>,
@@ -103,28 +104,24 @@ impl AsyncConnectionBuilder {
     }
 
     /// Sets the database path.
-    #[must_use]
     pub fn database(mut self, path: impl AsRef<Path>) -> Self {
         self.database = Some(path.as_ref().to_path_buf());
         self
     }
 
     /// Sets the database creation mode.
-    #[must_use]
     pub fn create_mode(mut self, mode: CreateMode) -> Self {
         self.create_mode = mode;
         self
     }
 
     /// Sets the username for authentication.
-    #[must_use]
     pub fn user(mut self, user: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self
     }
 
     /// Sets the password for authentication.
-    #[must_use]
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self
@@ -134,7 +131,6 @@ impl AsyncConnectionBuilder {
     ///
     /// Bounds the TCP connect and any TLS handshake. It is ignored for
     /// Unix-socket, named-pipe and gRPC connections.
-    #[must_use]
     pub fn login_timeout(mut self, timeout: Duration) -> Self {
         self.login_timeout = Some(timeout);
         self
@@ -155,7 +151,6 @@ impl AsyncConnectionBuilder {
     /// # Errors
     ///
     /// [`build`](Self::build) returns an error if `timeout` is zero.
-    #[must_use]
     pub fn query_timeout(mut self, timeout: Duration) -> Self {
         self.query_timeout = Some(timeout);
         self
@@ -165,14 +160,12 @@ impl AsyncConnectionBuilder {
     ///
     /// Sent on TCP, Unix-socket and named-pipe connections; a gRPC connection
     /// has no equivalent and ignores it.
-    #[must_use]
     pub fn application_name(mut self, name: impl Into<String>) -> Self {
         self.application_name = Some(name.into());
         self
     }
 
     /// Convenience method to set user and password at once.
-    #[must_use]
     pub fn auth(mut self, user: impl Into<String>, password: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self.password = Some(password.into());
@@ -180,7 +173,6 @@ impl AsyncConnectionBuilder {
     }
 
     /// Convenience method to create a new database.
-    #[must_use]
     pub fn create_new_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::Create;
@@ -188,7 +180,6 @@ impl AsyncConnectionBuilder {
     }
 
     /// Convenience method to create database if it doesn't exist.
-    #[must_use]
     pub fn create_or_open_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::CreateIfNotExists;
@@ -196,7 +187,6 @@ impl AsyncConnectionBuilder {
     }
 
     /// Convenience method to open an existing database.
-    #[must_use]
     pub fn open_database(mut self, database_path: impl AsRef<Path>) -> Self {
         self.database = Some(database_path.as_ref().to_path_buf());
         self.create_mode = CreateMode::DoNotCreate;
@@ -246,7 +236,6 @@ impl AsyncConnectionBuilder {
     ///     Ok(())
     /// }
     /// ```
-    #[must_use]
     pub fn tls(mut self, tls: impl Into<TlsConfig>) -> Self {
         self.tls = tls.into();
         self
@@ -269,14 +258,12 @@ impl AsyncConnectionBuilder {
     /// password. Applies to TCP, Unix-socket and named-pipe connections; a gRPC
     /// endpoint has no password exchange, so it is rejected with
     /// [`Error::FeatureNotSupported`] when this is on.
-    #[must_use]
     pub fn require_scram_sha256(mut self, require: bool) -> Self {
         self.require_scram_sha256 = require;
         self
     }
 
     /// Sets the transfer mode for gRPC connections (ignored for TCP).
-    #[must_use]
     pub fn transfer_mode(mut self, mode: crate::grpc::TransferMode) -> Self {
         self.transfer_mode = Some(mode);
         self
@@ -350,7 +337,9 @@ impl AsyncConnectionBuilder {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
 
-        let client = AsyncClient::connect(&config).await?;
+        let client = AsyncClient::connect(&config)
+            .await
+            .map_err(Error::from_core)?;
         let conn = AsyncConnection::from_async_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {
             conn.execute_command(&query_timeout_statement(timeout)?)
@@ -403,7 +392,9 @@ impl AsyncConnectionBuilder {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
 
-        let client = AsyncClient::connect_unix(&socket_path, &config).await?;
+        let client = AsyncClient::connect_unix(&socket_path, &config)
+            .await
+            .map_err(Error::from_core)?;
         let conn = AsyncConnection::from_async_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {
             conn.execute_command(&query_timeout_statement(timeout)?)
@@ -456,7 +447,9 @@ impl AsyncConnectionBuilder {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
 
-        let client = AsyncClient::connect_named_pipe(&pipe_path, &config).await?;
+        let client = AsyncClient::connect_named_pipe(&pipe_path, &config)
+            .await
+            .map_err(Error::from_core)?;
         let conn = AsyncConnection::from_async_client(client, db_path_str.clone());
         if let Some(timeout) = self.query_timeout {
             conn.execute_command(&query_timeout_statement(timeout)?)

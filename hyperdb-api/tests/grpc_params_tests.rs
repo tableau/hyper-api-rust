@@ -11,15 +11,17 @@
 
 use arrow::ipc::reader::StreamReader;
 use arrow::util::display::array_value_to_string;
-use hyperdb_api::{HyperProcess, ListenMode, Parameters, Result};
+use hyperdb_api::{HyperProcess, ListenMode, Parameters};
 use hyperdb_api_core::client::grpc::{GrpcClientSync, GrpcConfig, ParameterStyle, QueryParameters};
 use serde_json::json;
 
+type TestResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 /// Spins up `hyperd` in gRPC-only mode and returns the process and its gRPC URL.
-fn grpc_hyperd() -> Result<(HyperProcess, String)> {
+fn grpc_hyperd() -> TestResult<(HyperProcess, String)> {
     let mut params = Parameters::new();
     params.set("log_dir", "test_results");
-    params.set_listen_mode(ListenMode::Grpc { port: 0 });
+    params.set_listen_mode(ListenMode::grpc(0));
     let hyper = HyperProcess::new(None, Some(&params))?;
     let url = hyper
         .grpc_url()
@@ -34,7 +36,7 @@ fn query_one_row(
     sql: &str,
     params: QueryParameters,
     style: ParameterStyle,
-) -> Result<Vec<String>> {
+) -> TestResult<Vec<String>> {
     let result = client.execute_query_with_params(sql, params, style)?;
     let reader = StreamReader::try_new(std::io::Cursor::new(result.arrow_data()), None)
         .expect("result should be an Arrow IPC stream");
@@ -54,7 +56,7 @@ fn query_one_row(
 }
 
 #[test]
-fn test_json_positional_question_mark_mixed_types() -> Result<()> {
+fn test_json_positional_question_mark_mixed_types() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 
@@ -72,7 +74,7 @@ fn test_json_positional_question_mark_mixed_types() -> Result<()> {
 }
 
 #[test]
-fn test_json_positional_dollar_numbered() -> Result<()> {
+fn test_json_positional_dollar_numbered() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 
@@ -89,7 +91,7 @@ fn test_json_positional_dollar_numbered() -> Result<()> {
 }
 
 #[test]
-fn test_json_positional_null() -> Result<()> {
+fn test_json_positional_null() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 
@@ -106,7 +108,7 @@ fn test_json_positional_null() -> Result<()> {
 }
 
 #[test]
-fn test_json_positional_u64_above_i64_max() -> Result<()> {
+fn test_json_positional_u64_above_i64_max() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 
@@ -123,7 +125,7 @@ fn test_json_positional_u64_above_i64_max() -> Result<()> {
 }
 
 #[test]
-fn test_from_json_string_explicit_types() -> Result<()> {
+fn test_from_json_string_explicit_types() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 
@@ -142,7 +144,7 @@ fn test_from_json_string_explicit_types() -> Result<()> {
 }
 
 #[test]
-fn test_json_named() -> Result<()> {
+fn test_json_named() -> TestResult<()> {
     let (_hyper, url) = grpc_hyperd()?;
     let mut client = GrpcClientSync::connect(GrpcConfig::new(&url))?;
 

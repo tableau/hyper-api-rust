@@ -131,20 +131,22 @@ impl Transport {
         let config = hyperdb_api_core::client::Config::new()
             .with_host(host)
             .with_port(port);
-        let client = hyperdb_api_core::client::Client::connect(&config)?;
+        let client =
+            hyperdb_api_core::client::Client::connect(&config).map_err(Error::from_core)?;
         Ok(Transport::Tcp(Box::new(TcpTransport { client })))
     }
 
     /// Connect using gRPC transport.
     pub(crate) fn connect_grpc(config: hyperdb_api_core::client::grpc::GrpcConfig) -> Result<Self> {
-        let client = hyperdb_api_core::client::grpc::GrpcClientSync::connect(config.clone())?;
+        let client = hyperdb_api_core::client::grpc::GrpcClientSync::connect(config.clone())
+            .map_err(Error::from_core)?;
         Ok(Transport::Grpc(Box::new(GrpcTransport { client, config })))
     }
 
     /// Execute a command (DDL/DML) - returns affected row count.
     pub(crate) fn execute_command(&self, sql: &str) -> Result<u64> {
         match self {
-            Transport::Tcp(tcp) => Ok(tcp.client.exec(sql)?),
+            Transport::Tcp(tcp) => tcp.client.exec(sql).map_err(Error::from_core),
             Transport::Grpc(_) => Err(Error::feature_not_supported(
                 "gRPC transport is read-only. Write operations (INSERT, UPDATE, DELETE, DDL) \
                  are not yet supported over gRPC. Use a TCP connection for write operations.",
@@ -156,7 +158,7 @@ impl Transport {
     /// instead of blocking when the connection is busy. For destructors.
     pub(crate) fn try_execute_command(&self, sql: &str) -> Result<Option<u64>> {
         match self {
-            Transport::Tcp(tcp) => Ok(tcp.client.try_exec(sql)?),
+            Transport::Tcp(tcp) => tcp.client.try_exec(sql).map_err(Error::from_core),
             Transport::Grpc(_) => Err(Error::feature_not_supported(
                 "gRPC transport is read-only. Write operations are not supported over gRPC.",
             )),
@@ -169,15 +171,18 @@ impl Transport {
             Transport::Tcp(tcp) => {
                 let copy_query = format!("COPY ({sql}) TO STDOUT WITH (format arrowstream)");
                 // `Bytes::from(Vec<u8>)` takes ownership without copying.
-                Ok(bytes::Bytes::from(tcp.client.copy_out(&copy_query)?))
+                Ok(bytes::Bytes::from(
+                    tcp.client.copy_out(&copy_query).map_err(Error::from_core)?,
+                ))
             }
             Transport::Grpc(grpc) => {
                 // gRPC client needs mutable access - we use a workaround here
                 // by creating a new client for each query. This is acceptable
                 // for Arrow queries which are typically infrequent.
                 let mut client =
-                    hyperdb_api_core::client::grpc::GrpcClientSync::connect(grpc.config.clone())?;
-                Ok(client.execute_query_to_arrow(sql)?)
+                    hyperdb_api_core::client::grpc::GrpcClientSync::connect(grpc.config.clone())
+                        .map_err(Error::from_core)?;
+                client.execute_query_to_arrow(sql).map_err(Error::from_core)
             }
         }
     }

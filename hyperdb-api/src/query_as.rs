@@ -85,6 +85,7 @@ fn map_row<T: FromRow>(row: &crate::Row) -> Result<T> {
 /// Call `.fetch_all(&conn)`, `.fetch_one(&conn)`, or `.fetch_optional(&conn)`
 /// to execute it.
 #[derive(Debug)]
+#[must_use]
 pub struct QueryAs<T> {
     sql: String,
     params: Vec<BoundParam>,
@@ -164,6 +165,7 @@ impl<T: FromRow> QueryAs<T> {
 /// let names: Vec<String> = query_scalar!(String, "SELECT name FROM users").fetch_all(&conn)?;
 /// ```
 #[derive(Debug)]
+#[must_use]
 pub struct QueryScalar<T> {
     sql: String,
     params: Vec<BoundParam>,

@@ -11,6 +11,7 @@ pub type SalesforceAuthResult<T> = Result<T, SalesforceAuthError>;
 /// Errors that can occur during the Salesforce Data Cloud token flow
 /// (OAuth Access Token acquisition and DC JWT exchange).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SalesforceAuthError {
     /// Invalid configuration (missing required fields, invalid URLs, etc.)
     Config(String),
@@ -119,32 +120,20 @@ impl fmt::Display for SalesforceAuthError {
 
 impl std::error::Error for SalesforceAuthError {}
 
-impl From<reqwest::Error> for SalesforceAuthError {
-    fn from(err: reqwest::Error) -> Self {
+impl SalesforceAuthError {
+    pub(crate) fn from_reqwest(err: &reqwest::Error) -> Self {
         SalesforceAuthError::Http(err.to_string())
     }
-}
 
-impl From<jsonwebtoken::errors::Error> for SalesforceAuthError {
-    fn from(err: jsonwebtoken::errors::Error) -> Self {
+    pub(crate) fn from_jwt(err: &jsonwebtoken::errors::Error) -> Self {
         SalesforceAuthError::Jwt(err.to_string())
     }
-}
 
-impl From<rsa::pkcs8::Error> for SalesforceAuthError {
-    fn from(err: rsa::pkcs8::Error) -> Self {
-        SalesforceAuthError::PrivateKey(err.to_string())
-    }
-}
-
-impl From<url::ParseError> for SalesforceAuthError {
-    fn from(err: url::ParseError) -> Self {
+    pub(crate) fn from_url(err: url::ParseError) -> Self {
         SalesforceAuthError::Config(format!("invalid URL: {err}"))
     }
-}
 
-impl From<serde_json::Error> for SalesforceAuthError {
-    fn from(err: serde_json::Error) -> Self {
+    pub(crate) fn from_json(err: &serde_json::Error) -> Self {
         SalesforceAuthError::TokenParse(err.to_string())
     }
 }

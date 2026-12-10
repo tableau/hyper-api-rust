@@ -277,7 +277,7 @@ fn start_hyper(config: &SimulationConfig, output_dir: &Path) -> (HyperProcess, P
         }
         SimTransport::Grpc => {
             // Need both TCP (for inserts) and gRPC (for queries)
-            params.set_listen_mode(ListenMode::Both { grpc_port: 0 });
+            params.set_listen_mode(ListenMode::both(0));
         }
     }
 

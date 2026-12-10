@@ -97,7 +97,8 @@ impl<'conn> AsyncPreparedStatement<'conn> {
                 &formats,
                 crate::result::DEFAULT_BINARY_CHUNK_SIZE,
             )
-            .await?;
+            .await
+            .map_err(Error::from_core)?;
         Ok(AsyncRowset::from_prepared(stream))
     }
 
@@ -113,9 +114,10 @@ impl<'conn> AsyncPreparedStatement<'conn> {
     pub async fn execute(&self, params: &[&dyn ToSqlParam]) -> Result<u64> {
         let (encoded, formats) = encode_params(params);
         let client = async_tcp_client(self.connection)?;
-        Ok(client
+        client
             .execute_prepared_no_result_with_formats(&self.inner, encoded, &formats)
-            .await?)
+            .await
+            .map_err(Error::from_core)
     }
 
     /// Fetches exactly one row; errors if the result is empty.
@@ -286,7 +288,8 @@ impl AsyncPreparedStatementOwned {
                 &formats,
                 crate::result::DEFAULT_BINARY_CHUNK_SIZE,
             )
-            .await?;
+            .await
+            .map_err(Error::from_core)?;
         f(AsyncRowset::from_prepared(stream)).await
     }
 
@@ -301,9 +304,10 @@ impl AsyncPreparedStatementOwned {
     pub async fn execute(&self, params: &[&dyn ToSqlParam]) -> Result<u64> {
         let (encoded, formats) = encode_params(params);
         let client = async_tcp_client_arc(&self.connection)?;
-        Ok(client
+        client
             .execute_prepared_no_result_with_formats(&self.inner, encoded, &formats)
-            .await?)
+            .await
+            .map_err(Error::from_core)
     }
 
     /// Streams the result and returns only its first row, reading the rest
