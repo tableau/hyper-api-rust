@@ -196,6 +196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `hyper-`, so a `domain_socket_directory` such as `~/hyper-data` was wiped with
   everything in it. Only the temp directory the process created itself is
   removed now.
+- `Error::Server` now includes the server's `DETAIL` and `HINT` fields for
+  queries over the PostgreSQL wire protocol.
 
 ## [1.0.0-rc.4] - 2026-09-08
 

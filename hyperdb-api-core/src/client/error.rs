@@ -256,11 +256,22 @@ impl Error {
     /// Creates an error from a database error response.
     #[must_use]
     pub fn db(severity: &str, code: &str, message: &str) -> Self {
-        Error::Query {
+        Self::db_with_diagnostics(severity, code.to_owned(), message, None, None)
+    }
+
+    /// Keep optional server fields separate from the primary message.
+    pub(super) fn db_with_diagnostics(
+        severity: &str,
+        code: String,
+        message: &str,
+        detail: Option<String>,
+        hint: Option<String>,
+    ) -> Self {
+        Self::Query {
             message: format!("{severity}: {message} ({code})"),
-            sqlstate: Some(code.to_string()),
-            detail: None,
-            hint: None,
+            sqlstate: Some(code),
+            detail,
+            hint,
         }
     }
 

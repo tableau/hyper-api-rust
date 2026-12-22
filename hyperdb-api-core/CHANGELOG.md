@@ -112,6 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   an error. The docs for `from_json_string` / `from_json_value`, which pass
   JSON through unchanged, now describe the typed format instead of showing
   examples `hyperd` would reject.
+- The sync and async clients now retain `DETAIL` and `HINT` from PostgreSQL
+  wire protocol errors in `Error::Query`.
 
 ## [1.0.0-rc.3] - 2026-09-07
 
