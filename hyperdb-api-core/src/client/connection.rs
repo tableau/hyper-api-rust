@@ -1419,7 +1419,7 @@ pub(crate) fn parse_error_response(
         }
     }
 
-    Error::db_with_diagnostics(&severity, code, &message, detail, hint)
+    Error::db(&severity, code, &message, detail, hint)
 }
 
 #[cfg(test)]

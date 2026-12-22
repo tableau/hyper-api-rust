@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `Adaptive`) with `From` conversions to the generated protobuf type, replacing
   the re-export of the prost type. `GrpcColumnInfo`'s `name` and `sql_type`
   fields are now `pub(crate)`; use the accessors.
+- `client::Error::db` now takes two additional arguments for the server's
+  `DETAIL` and `HINT` fields. Pass `None` for each absent field.
 
 ### Fixed
 

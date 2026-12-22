@@ -253,20 +253,17 @@ impl Error {
         }
     }
 
-    /// Creates an error from a database error response.
+    /// Creates an error from a database response, keeping `DETAIL` and `HINT`
+    /// separate from the primary message.
     #[must_use]
-    pub fn db(severity: &str, code: &str, message: &str) -> Self {
-        Self::db_with_diagnostics(severity, code.to_owned(), message, None, None)
-    }
-
-    /// Keep optional server fields separate from the primary message.
-    pub(super) fn db_with_diagnostics(
+    pub fn db(
         severity: &str,
-        code: String,
+        code: impl Into<String>,
         message: &str,
         detail: Option<String>,
         hint: Option<String>,
     ) -> Self {
+        let code = code.into();
         Self::Query {
             message: format!("{severity}: {message} ({code})"),
             sqlstate: Some(code),
@@ -327,7 +324,7 @@ impl Error {
     /// ```
     /// use hyperdb_api_core::client::Error;
     ///
-    /// let err = Error::db("ERROR", "42P04", "database already exists");
+    /// let err = Error::db("ERROR", "42P04", "database already exists", None, None);
     /// assert_eq!(err.sqlstate(), Some("42P04"));
     /// ```
     #[must_use]
@@ -383,21 +380,15 @@ mod tests {
 
     #[test]
     fn test_sqlstate_extraction() {
-        // Standard format: "SEVERITY: message (CODE)"
-        let err = Error::db("ERROR", "42P04", "database \"test\" already exists");
-        assert_eq!(err.sqlstate(), Some("42P04"));
-
-        // Duplicate object
-        let err = Error::db("ERROR", "42710", "duplicate object");
-        assert_eq!(err.sqlstate(), Some("42710"));
-
-        // Duplicate schema
-        let err = Error::db("ERROR", "42P06", "schema \"public\" already exists");
-        assert_eq!(err.sqlstate(), Some("42P06"));
-
-        // Duplicate table
-        let err = Error::db("ERROR", "42P07", "table \"users\" already exists");
-        assert_eq!(err.sqlstate(), Some("42P07"));
+        for (code, message) in [
+            ("42P04", "database \"test\" already exists"),
+            ("42710", "duplicate object"),
+            ("42P06", "schema \"public\" already exists"),
+            ("42P07", "table \"users\" already exists"),
+        ] {
+            let err = Error::db("ERROR", code, message, None, None);
+            assert_eq!(err.sqlstate(), Some(code));
+        }
     }
 
     #[test]
