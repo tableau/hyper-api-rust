@@ -3,7 +3,7 @@
 
 //! Configuration for Salesforce Data Cloud authentication.
 
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use url::Url;
 use zeroize::Zeroizing;
@@ -37,7 +37,7 @@ pub(crate) enum AuthModeInner {
         /// Salesforce username (email) that authorized the connected app
         username: String,
         /// RSA private key for signing JWT assertions
-        private_key: Box<RsaPrivateKey>,
+        private_key: Box<PrivateKey>,
     },
 
     /// OAuth Refresh Token grant.
@@ -93,7 +93,7 @@ impl AuthMode {
         username: impl Into<String>,
         private_key_pem: &str,
     ) -> SalesforceAuthResult<Self> {
-        let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem).map_err(|e| {
+        let private_key = PrivateKey::from_pkcs8_pem(private_key_pem).map_err(|e| {
             SalesforceAuthError::private_key(format!(
                 "failed to parse private key (expected PKCS#8 PEM format): {e}"
             ))
