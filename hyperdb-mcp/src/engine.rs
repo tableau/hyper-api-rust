@@ -397,6 +397,20 @@ impl EngineTransaction<'_> {
     }
 }
 
+/// Guard that removes the per-engine temp directory *after* `connection`
+/// and `hyper` have both dropped (important on Windows where `hyperd`
+/// holds an open handle to `scratch.hyper` until it exits).
+#[derive(Debug)]
+struct EphemeralDirCleanup(Option<PathBuf>);
+
+impl Drop for EphemeralDirCleanup {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// - The connection is *bound* to the ephemeral primary at
 ///   [`Self::ephemeral_path`]. Unqualified SQL routes here.
 /// - When [`Self::persistent_path`] is `Some`, the server attaches that
@@ -404,6 +418,11 @@ impl EngineTransaction<'_> {
 ///   persistent storage is available this session (`--ephemeral-only`).
 #[derive(Debug)]
 pub struct Engine {
+    // Drop order matters: `connection` must drop before `hyper` so the
+    // PostgreSQL session closes cleanly while `hyperd` is still running,
+    // and `_ephemeral_cleanup` must drop after `hyper` so `hyperd` has
+    // released `scratch.hyper` before the temp directory is removed.
+    connection: Connection,
     /// `None` in daemon mode (the daemon owns the process).
     hyper: Option<HyperProcess>,
     /// Stored endpoint for daemon mode (the daemon advertises this).
@@ -417,9 +436,8 @@ pub struct Engine {
     /// connected via daemon mode. `None` in local mode. Used by the server's
     /// heartbeat logic to reach the daemon this engine actually connected to.
     daemon_health_endpoint: Option<daemon::control::HealthEndpoint>,
-    connection: Connection,
     /// The primary database for this session. Lives in a temp dir and is
-    /// deleted on `Drop`.
+    /// deleted by `_ephemeral_cleanup` on `Drop`.
     ephemeral_path: PathBuf,
     /// User-data persistent database. Attached under alias `"persistent"`
     /// during [`Engine::new`]. `None` in `--ephemeral-only` mode.
@@ -441,6 +459,7 @@ pub struct Engine {
     /// unless explicitly cleared.
     catalog_present_cache: std::sync::Mutex<std::collections::HashMap<String, bool>>,
     log_dir: PathBuf,
+    _ephemeral_cleanup: EphemeralDirCleanup,
 }
 
 impl Engine {
@@ -565,17 +584,20 @@ impl Engine {
             &primary_db_name,
         )?;
 
+        let ephemeral_cleanup = EphemeralDirCleanup(ephemeral_path.parent().map(Path::to_path_buf));
+
         Ok(Self {
+            connection,
             hyper: Some(hyper),
             daemon_endpoint: None,
             daemon_credentials: None,
             daemon_health_endpoint: None,
-            connection,
             ephemeral_path,
             persistent_path,
             persistent_was_created,
             catalog_present_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             log_dir,
+            _ephemeral_cleanup: ephemeral_cleanup,
         })
     }
 
@@ -672,17 +694,20 @@ impl Engine {
             &primary_db_name,
         )?;
 
+        let ephemeral_cleanup = EphemeralDirCleanup(ephemeral_path.parent().map(Path::to_path_buf));
+
         Ok(Some(Self {
+            connection,
             hyper: None,
             daemon_endpoint: Some(trusted_endpoint),
             daemon_credentials: credentials,
             daemon_health_endpoint: Some(health_endpoint),
-            connection,
             ephemeral_path: ephemeral_path.to_path_buf(),
             persistent_path,
             persistent_was_created,
             catalog_present_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             log_dir: log_dir.to_path_buf(),
+            _ephemeral_cleanup: ephemeral_cleanup,
         }))
     }
 
@@ -2303,24 +2328,23 @@ pub(crate) fn require_read_only_sql(tool: &str, sql: &str) -> Result<(), McpErro
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // The ephemeral primary is always cleaned up. In daemon mode the
-        // shared hyperd holds the file handle even after this engine is
-        // dropped, so we DETACH first (Windows enforces file locks; this
-        // is a no-op on Unix but keeps behavior identical across platforms).
-        // The persistent attachment is left in place — its lifetime
-        // outlives the engine.
+        // In daemon mode the shared hyperd holds the file handle even after
+        // this engine is dropped, so detach the ephemeral primary first
+        // (Windows enforces file locks; this is a no-op on Unix but keeps
+        // behavior identical across platforms). The persistent attachment is
+        // left in place in daemon mode — its lifetime outlives the engine.
         if self.daemon_endpoint.is_some() {
             let db_name = self.primary_db_name();
             let detach = format!("DETACH DATABASE \"{db_name}\"");
             let _ = self.connection.execute_command(&detach);
         }
-        // Remove the per-pid temp directory holding the ephemeral file.
-        // Safe in both daemon and local modes: in local mode the
-        // HyperProcess Drop tears down hyperd before this fires (Drop
-        // runs in field-declaration order), so the file is no longer
-        // open by the time we delete it.
-        if let Some(parent) = self.ephemeral_path.parent() {
-            let _ = std::fs::remove_dir_all(parent);
+        // In local mode we own the `hyperd` process. Detach the persistent
+        // attachment before `connection` and `hyper` drop so Hyper flushes
+        // and checkpoints any writes (e.g. saved queries) cleanly before
+        // `HyperProcess::drop` initiates shutdown.
+        if self.hyper.is_some() && self.persistent_path.is_some() {
+            let detach = format!("DETACH DATABASE \"{}\"", Self::PERSISTENT_ALIAS);
+            let _ = self.connection.execute_command(&detach);
         }
     }
 }
