@@ -47,3 +47,30 @@ All five alerts pointed to `#[cfg(test)]` modules containing test fixtures:
 
 **Fix:** Dismissed via the GitHub code-scanning API with reason
 `"used in tests"`.
+
+## Policy for credential-looking test fixtures (2026-12)
+
+CodeQL's `rust/hard-coded-cryptographic-value` and `rust/cleartext-logging`
+fire on every deliberately fake credential in a test (`"not-a-real-password"`
+fed to a SCRAM or JWT helper), and on a test that holds a password only to
+assert it is redacted. Dismissing them one at a time never ended, because each
+new test literal raised a new alert.
+
+CodeQL now runs as an advanced setup
+([`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml)) because
+GitHub's default setup cannot exclude paths. The configuration in
+[`.github/codeql/codeql-config.yml`](../.github/codeql/codeql-config.yml)
+excludes `**/tests/**` and `**/benches/**`; code under `src/` is still scanned
+in full.
+
+**Convention:** put a credential-looking fixture in a crate's `tests/`
+directory (or `benches/`), not in an inline `#[cfg(test)] mod tests` inside
+`src/`. A path filter cannot see into an inline module, so a fixture there is
+still flagged and has to be dismissed by hand as "used in tests" (or
+"false positive", with a comment saying why).
+
+Two alerts in `src/` are genuine false positives rather than test fixtures:
+`engine_auth.rs` allocates a zeroed salt buffer that `fill_random` overwrites
+before it is used, and CodeQL does not model the overwrite. They are dismissed
+as false positives rather than contorting production crypto code to satisfy the
+scanner.
