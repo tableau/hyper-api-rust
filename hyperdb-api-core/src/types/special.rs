@@ -2086,6 +2086,14 @@ mod geo_impl {
 
     // TryFrom implementations for convenient conversions
 
+    impl std::str::FromStr for Geography {
+        type Err = Box<dyn Error + Send + Sync>;
+
+        fn from_str(wkt: &str) -> Result<Self, Self::Err> {
+            Geography::from_wkt(wkt)
+        }
+    }
+
     impl TryFrom<&str> for Geography {
         type Error = Box<dyn Error + Send + Sync>;
 
