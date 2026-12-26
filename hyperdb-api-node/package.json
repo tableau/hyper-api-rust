@@ -23,7 +23,7 @@
     "example:ts": "npx tsx examples/typed-analytics.mts"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.12.0",
+    "@napi-rs/cli": "^3.13.0",
     "apache-arrow": "^21.2.0",
     "tsx": "^4.23.16"
   },
