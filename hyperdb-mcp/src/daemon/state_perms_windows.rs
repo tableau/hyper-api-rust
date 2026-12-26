@@ -374,7 +374,13 @@ unsafe fn read_security(
         if unsafe { GetAce(dacl, index, &raw mut raw) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: every ACE starts with an `ACE_HEADER`.
+        // `GetAce` documents a non-null pointer on success; refuse a null one
+        // rather than dereference it below.
+        if raw.is_null() {
+            return Err(io::Error::other("GetAce returned a null ACE pointer"));
+        }
+        // SAFETY: `raw` is non-null (checked above) and every ACE starts with
+        // an `ACE_HEADER`.
         let header = unsafe { &*raw.cast::<windows_sys::Win32::Security::ACE_HEADER>() };
         let sid = if header.AceType == ACE_ALLOWED || header.AceType == ACE_DENIED {
             // SAFETY: a plain allowed/denied ACE is an
