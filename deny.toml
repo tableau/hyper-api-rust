@@ -55,13 +55,6 @@ yanked = "warn"
 # Specific advisories we have reviewed and chosen to waive. Keep this list
 # short — each entry needs a comment explaining the mitigation.
 ignore = [
-    # `rsa` Marvin Attack: no patch available. The `rsa` crate is used by
-    # `jsonwebtoken` inside `hyperdb-api-salesforce` for signing client JWTs for
-    # Salesforce OAuth — this is *outbound* signing where timing sidechannels
-    # are not observable to a remote attacker, so the Marvin Attack threat
-    # model does not apply. Re-evaluate when `rsa` publishes the constant-time
-    # implementation.
-    { id = "RUSTSEC-2023-0071", reason = "rsa used only for outbound JWT signing where Marvin Attack threat model does not apply" },
     # `ttf-parser` is unmaintained (RUSTSEC-2026-0192, informational — author has
     # stepped away; no patched version exists, the advisory flags all versions).
     # Pulled transitively via `plotters` (chart rendering in hyperdb-mcp); we never

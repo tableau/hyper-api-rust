@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- **Upgraded `rsa` to 0.10 (GHSA-c38w-74pg-36hr / RUSTSEC-2023-0071).**
+  The 0.9 line had no fix for the Marvin timing side channel in RSA private-key
+  operations; 0.10 does. The crate only parses the JWT signing key with `rsa`
+  (signing runs in `jsonwebtoken`, which already used 0.10), so nothing in the
+  public API changes.
 - **Secrets no longer appear in `Debug` output or debug logs.**
   `SalesforceAuthConfig` printed `client_secret`, and `OAuthTokenResponse`,
   `OAuthToken`, `DataCloudTokenResponse` and `DataCloudToken` printed their

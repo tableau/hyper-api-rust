@@ -10,7 +10,7 @@
 
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use serde::Serialize;
 
 use crate::error::{SalesforceAuthError, SalesforceAuthResult};
@@ -58,7 +58,7 @@ pub(crate) fn build_jwt_assertion(
     client_id: &str,
     username: &str,
     login_url: &url::Url,
-    private_key: &RsaPrivateKey,
+    private_key: &PrivateKey,
 ) -> SalesforceAuthResult<String> {
     let now = Utc::now();
 
@@ -101,7 +101,7 @@ pub(crate) fn build_jwt_assertion(
 }
 
 /// Converts an RSA private key to PEM format.
-fn private_key_to_pem(key: &RsaPrivateKey) -> SalesforceAuthResult<String> {
+fn private_key_to_pem(key: &PrivateKey) -> SalesforceAuthResult<String> {
     use rsa::pkcs8::EncodePrivateKey;
 
     key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
@@ -114,15 +114,9 @@ mod tests {
     use super::*;
 
     /// Generate an RSA private key at runtime so no PEM literals appear in source.
-    ///
-    /// Uses `rsa`'s re-exported `rand_core::OsRng` (which is `rand 0.8`-compatible)
-    /// rather than `rand::rng()` from workspace `rand 0.10`, because `rsa 0.9`'s
-    /// `RsaPrivateKey::new` bound requires `rand_core 0.6`'s `CryptoRngCore`. The
-    /// two `rand_core` versions are incompatible at the trait level; this can be
-    /// simplified once `rsa 0.10` stabilizes (currently at `rc.18`).
-    fn generate_test_key() -> RsaPrivateKey {
-        let mut rng = rsa::rand_core::OsRng;
-        RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate RSA key")
+    fn generate_test_key() -> PrivateKey {
+        use rsa::Generate;
+        PrivateKey::generate()
     }
 
     #[test]
