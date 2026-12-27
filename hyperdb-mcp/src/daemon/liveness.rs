@@ -28,13 +28,85 @@ use std::time::Duration;
 /// How long one probe may take, connect and reply together.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Consecutive failed probes before `hyperd` is declared unresponsive.
+/// Environment variable overriding how often the daemon probes `hyperd`, in
+/// whole seconds. `0` turns probing off. Read once, when the daemon starts.
+pub(super) const ENV_PROBE_INTERVAL: &str = "HYPERDB_DAEMON_PROBE_INTERVAL";
+
+/// Environment variable overriding how many consecutive silent probes restart
+/// `hyperd` (at least 1). Read once, when the daemon starts.
+pub(super) const ENV_PROBE_FAILURES: &str = "HYPERDB_DAEMON_PROBE_FAILURES";
+
+/// Default time between probes.
+const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Default for consecutive failed probes before `hyperd` is declared
+/// unresponsive.
 ///
-/// The monitor probes once per tick, so with its 5 s poll interval and
-/// [`PROBE_TIMEOUT`] a wedged `hyperd` is replaced after about 25 s. Several
-/// probes are required so one slow answer from a heavily loaded host cannot
-/// restart an engine that is merely busy.
-pub(super) const FAILURES_BEFORE_RESTART: u32 = 3;
+/// With the default 5 s interval and [`PROBE_TIMEOUT`] a wedged `hyperd` is
+/// replaced after about 25 s. Several probes are required so one slow answer
+/// from a heavily loaded host cannot restart an engine that is merely busy.
+const DEFAULT_FAILURES_BEFORE_RESTART: u32 = 3;
+
+/// How the daemon probes: how often, and how many silent probes it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeConfig {
+    /// Time between probes; `None` disables probing.
+    pub(super) interval: Option<Duration>,
+    /// Consecutive silent probes that trigger a restart. Never zero.
+    pub(super) failures: u32,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            interval: Some(DEFAULT_PROBE_INTERVAL),
+            failures: DEFAULT_FAILURES_BEFORE_RESTART,
+        }
+    }
+}
+
+impl ProbeConfig {
+    /// Read [`ENV_PROBE_INTERVAL`] and [`ENV_PROBE_FAILURES`]. A value that does
+    /// not parse falls back to its default and is reported as a warning rather
+    /// than stopping the daemon over a tuning knob.
+    pub(super) fn from_env() -> Self {
+        let interval = std::env::var(ENV_PROBE_INTERVAL).ok();
+        let failures = std::env::var(ENV_PROBE_FAILURES).ok();
+        let (config, problems) = Self::parse(interval.as_deref(), failures.as_deref());
+        for problem in problems {
+            tracing::warn!("{problem}");
+        }
+        config
+    }
+
+    /// Parse the two settings. Returns the resulting config and one message per
+    /// value that had to be replaced by its default.
+    fn parse(interval: Option<&str>, failures: Option<&str>) -> (Self, Vec<String>) {
+        let mut config = Self::default();
+        let mut problems = Vec::new();
+        if let Some(raw) = interval {
+            match raw.trim().parse::<u64>() {
+                Ok(0) => config.interval = None,
+                Ok(secs) => config.interval = Some(Duration::from_secs(secs)),
+                Err(_) => problems.push(format!(
+                    "{ENV_PROBE_INTERVAL}={raw:?} is not a whole number of seconds; \
+                     using the default of {}s",
+                    DEFAULT_PROBE_INTERVAL.as_secs()
+                )),
+            }
+        }
+        if let Some(raw) = failures {
+            match raw.trim().parse::<u32>() {
+                Ok(count) if count >= 1 => config.failures = count,
+                _ => problems.push(format!(
+                    "{ENV_PROBE_FAILURES}={raw:?} is not a whole number of at least 1; \
+                     using the default of {DEFAULT_FAILURES_BEFORE_RESTART}"
+                )),
+            }
+        }
+        (config, problems)
+    }
+}
 
 /// The user the probe presents. It is not in the engine's `authorized_users`,
 /// so a serving `hyperd` refuses it; the refusal is the evidence of life.
@@ -110,13 +182,22 @@ pub(super) fn probe_engine(endpoint: &str, timeout: Duration) -> Probe {
 }
 
 /// Counts consecutive unresponsive probes and says when to restart.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct LivenessTracker {
     consecutive_failures: u32,
+    threshold: u32,
 }
 
 impl LivenessTracker {
-    /// Record one probe. Returns `true` when [`FAILURES_BEFORE_RESTART`]
+    /// A tracker that trips after `threshold` consecutive unresponsive probes.
+    pub(super) fn new(threshold: u32) -> Self {
+        Self {
+            consecutive_failures: 0,
+            threshold,
+        }
+    }
+
+    /// Record one probe. Returns `true` when the threshold's worth of
     /// consecutive probes have found `hyperd` unresponsive.
     pub(super) fn record(&mut self, probe: &Probe) -> bool {
         match probe {
@@ -127,7 +208,7 @@ impl LivenessTracker {
             // No evidence either way: leave the count where it is.
             Probe::Inconclusive(_) => {}
         }
-        self.consecutive_failures >= FAILURES_BEFORE_RESTART
+        self.consecutive_failures >= self.threshold
     }
 
     /// Consecutive failures so far.
@@ -226,24 +307,75 @@ mod tests {
     #[test]
     fn restart_needs_consecutive_failures_and_one_answer_resets_the_count() {
         let down = Probe::Unresponsive("x".into());
-        let mut tracker = LivenessTracker::default();
-        for _ in 1..FAILURES_BEFORE_RESTART {
+        const THRESHOLD: u32 = 3;
+        let mut tracker = LivenessTracker::new(THRESHOLD);
+        for _ in 1..THRESHOLD {
             assert!(!tracker.record(&down));
         }
-        assert_eq!(tracker.failures(), FAILURES_BEFORE_RESTART - 1);
+        assert_eq!(tracker.failures(), THRESHOLD - 1);
         // One answer, and the run starts over.
         assert!(!tracker.record(&Probe::Responsive));
         assert_eq!(tracker.failures(), 0);
-        for _ in 1..FAILURES_BEFORE_RESTART {
+        for _ in 1..THRESHOLD {
             assert!(!tracker.record(&down));
         }
         assert!(tracker.record(&down), "the final failure trips the tracker");
     }
 
     #[test]
+    fn probe_config_defaults_when_nothing_is_set() {
+        let (config, problems) = ProbeConfig::parse(None, None);
+        assert_eq!(config, ProbeConfig::default());
+        assert_eq!(config.interval, Some(Duration::from_secs(5)));
+        assert_eq!(config.failures, 3);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn probe_config_accepts_valid_overrides() {
+        let (config, problems) = ProbeConfig::parse(Some(" 2 "), Some("5"));
+        assert_eq!(config.interval, Some(Duration::from_secs(2)));
+        assert_eq!(config.failures, 5);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_zero_interval_disables_probing_without_complaint() {
+        let (config, problems) = ProbeConfig::parse(Some("0"), None);
+        assert_eq!(config.interval, None);
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn unusable_values_fall_back_to_the_defaults_and_say_so() {
+        for (interval, failures) in [("fast", "3"), ("5", "0"), ("-1", "x"), ("1.5", "2.5")] {
+            let (config, problems) = ProbeConfig::parse(Some(interval), Some(failures));
+            // A bad value never leaves a zero count or probing switched off.
+            assert!(config.failures >= 1);
+            assert!(
+                config.interval.is_some(),
+                "{interval:?}/{failures:?} must keep probing on"
+            );
+            assert!(
+                !problems.is_empty(),
+                "{interval:?}/{failures:?} should have been reported"
+            );
+        }
+        let (config, problems) = ProbeConfig::parse(Some("fast"), Some("0"));
+        assert_eq!(config, ProbeConfig::default());
+        assert_eq!(problems.len(), 2);
+    }
+
+    #[test]
+    fn a_threshold_of_one_trips_on_the_first_silent_probe() {
+        let mut tracker = LivenessTracker::new(1);
+        assert!(tracker.record(&Probe::Unresponsive("x".into())));
+    }
+
+    #[test]
     fn inconclusive_probes_neither_count_nor_clear() {
         let down = Probe::Unresponsive("x".into());
-        let mut tracker = LivenessTracker::default();
+        let mut tracker = LivenessTracker::new(3);
         tracker.record(&down);
         tracker.record(&Probe::Inconclusive("y".into()));
         assert_eq!(tracker.failures(), 1);

@@ -340,6 +340,21 @@ After a successful restart, the monitor drains the restart-request flag once mor
 
 When the rate limit is exceeded, the monitor returns; the main task observes that the `tokio::select!` branch completed, requests shutdown, and `hyperd_state` is dropped via Arc refcount as `run_daemon` returns.
 
+#### Liveness probe
+
+Neither trigger above fires for a `hyperd` that is alive but not serving (stopped, or wedged in a deadlock): `try_wait()` returns `None`, and a client blocks on the read rather than seeing `ConnectionLost`, so it never reports. The blocked client holds the engine mutex, so every other tool call queues behind it. `daemon/liveness.rs` closes that gap.
+Each probe is a raw TCP connect to the engine endpoint, a PostgreSQL startup packet for an unlisted user, and a wait for the first reply byte. A serving `hyperd` answers at once (an auth request or an error); a wedged one stays silent. A reset or orderly close counts as an answer.
+A run of consecutive silent probes restarts `hyperd` through the same rate-limited `try_restart_hyperd` path. Killing the frozen process closes the blocked client's socket, which turns its hang into a `ConnectionLost`.
+
+The probe checks liveness, never query duration, so long analytics are unaffected. It is tuned by two environment variables, read once when the daemon starts (the daemon inherits them from the client that spawned it, so use `hyperdb-mcp daemon stop` and reconnect to change them):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HYPERDB_DAEMON_PROBE_INTERVAL` | `5` | Seconds between probes; `0` turns probing off. Values below 5 also speed up the exit check, which shares the monitor tick. |
+| `HYPERDB_DAEMON_PROBE_FAILURES` | `3` | Consecutive silent probes that trigger a restart (at least 1). |
+
+An unparseable value falls back to its default with a warning. With the defaults a wedged `hyperd` is replaced after about 25 s (three probes, each a 5 s tick plus up to a 3 s timeout). Each probe leaves one rejected-startup line in `hyperd`'s log.
+
 ### Client-side recovery
 
 Existing engine recovery is unchanged: `HyperMcpServer::with_engine` drops the engine on `ConnectionLost` (server.rs around line 1085); the next tool call calls `Engine::new` → `try_daemon_mode` → re-reads `daemon.json` → connects to whatever endpoint is currently published. After a hyperd restart, the discovery file has the new endpoint, so reconnection happens transparently.
@@ -351,21 +366,12 @@ Two new code paths fire `report_hyperd_error_to_daemon` (best-effort, 200ms time
 
 ### Known limitations
 
-- **Hung-but-alive `hyperd`** (TCP listening, but unresponsive to queries) is
-  NOT detected. The monitor's `try_wait()` returns `None` for a hung process;
-  client tool calls hang on the read side without producing a `ConnectionLost`
-  error. Operator recovery is `hyperdb-mcp daemon stop` followed by reconnect.
-  Note the tradeoff introduced by resident-by-default: the idle timeout used to
-  be an implicit backstop that reaped a wedged daemon after 30 min, after which
-  the next client respawned a fresh one. With idle shutdown now opt-in (off by
-  default), a hung-but-alive `hyperd` stays wedged until a client reports an
-  error (fast-path `REPORT_HYPERD_ERROR`, which fires on a client-side
-  `ConnectionLost`) or an operator runs `daemon stop`. This is an accepted
-  tradeoff — keeping `hyperd` warm avoids the cold-start "restarting, please
-  retry" round-trip on every active session, and genuine hyperd hangs are rare.
-  A future enhancement could add a daemon-side liveness probe (a periodic
-  trivial query with a timeout) to close the "all clients idle + hyperd hung"
-  gap without reintroducing cold-start latency.
+- **Local (non-daemon) mode does not detect a hung-but-alive `hyperd`.** Only
+  the daemon probes (see "Liveness probe" above); a session that owns its own
+  `hyperd` has no monitor, so a stopped or wedged engine blocks its tool calls
+  until the process is killed.
+- **The probe tests responsiveness, not health.** A `hyperd` that accepts and
+  answers a startup packet but cannot run queries is not caught.
 - **Watchers** auto-recover from hyperd restarts: when an ingest fails with a connection-lost error, the watcher rebuilds its connection pool against the engine's current endpoint and retries the file once. Persistent failures (the second attempt also fails) fall through to the standard `failed/` move so a single broken file can't keep the watcher pinned in retry loops.
 
 See `src/daemon/{mod,discovery,health,run,spawn}.rs` for the full implementation.

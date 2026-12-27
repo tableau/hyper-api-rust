@@ -30,7 +30,7 @@ use super::control::HealthEndpoint;
 use super::discovery::{self, DaemonInfo};
 use super::engine_auth::EngineAuth;
 use super::health::{DaemonState, HealthListener};
-use super::liveness::{self, LivenessTracker};
+use super::liveness::{self, LivenessTracker, ProbeConfig};
 use super::lock::DaemonLock;
 
 /// How long startup keeps retrying for the daemon lock. A predecessor that was
@@ -383,9 +383,25 @@ async fn hyperd_monitor(
     state_dir: &Path,
     engine_auth: &EngineAuth,
 ) {
-    let mut liveness = LivenessTracker::default();
+    let probe_config = ProbeConfig::from_env();
+    let mut liveness = LivenessTracker::new(probe_config.failures);
+    let mut last_probe: Option<Instant> = None;
+    // The tick also drives the exit check, so it never slows below the default;
+    // a probe interval shorter than that speeds the whole monitor up.
+    let tick = probe_config
+        .interval
+        .map_or(HYPERD_POLL_INTERVAL, |i| i.min(HYPERD_POLL_INTERVAL));
+    if let Some(interval) = probe_config.interval {
+        info!(
+            interval_secs = interval.as_secs(),
+            failures = probe_config.failures,
+            "hyperd liveness probing enabled"
+        );
+    } else {
+        info!("hyperd liveness probing disabled");
+    }
     loop {
-        tokio::time::sleep(HYPERD_POLL_INTERVAL).await;
+        tokio::time::sleep(tick).await;
         if state.should_shutdown() {
             return;
         }
@@ -414,7 +430,11 @@ async fn hyperd_monitor(
         // the unresponsive process also closes the socket a blocked client is
         // waiting on, which turns that client's hang into a `ConnectionLost` and
         // lets it reconnect to the replacement.
-        if !needs_restart {
+        let probe_due = probe_config
+            .interval
+            .is_some_and(|i| last_probe.is_none_or(|at| at.elapsed() >= i));
+        if !needs_restart && probe_due {
+            last_probe = Some(Instant::now());
             let endpoint = info_arc
                 .lock()
                 .expect("DaemonInfo mutex poisoned")
@@ -429,13 +449,13 @@ async fn hyperd_monitor(
                 warn!(
                     %reason,
                     consecutive_failures = liveness.failures() + 1,
-                    limit = liveness::FAILURES_BEFORE_RESTART,
+                    limit = probe_config.failures,
                     "hyperd did not answer a liveness probe"
                 );
             }
             if liveness.record(&probe) {
                 error!(
-                    probes = liveness::FAILURES_BEFORE_RESTART,
+                    probes = probe_config.failures,
                     "hyperd is running but unresponsive; restarting it"
                 );
                 needs_restart = true;

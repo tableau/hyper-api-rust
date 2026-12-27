@@ -1865,20 +1865,88 @@ fn hyperd_monitor_detects_killed_hyperd_and_restarts() {
 fn hyperd_monitor_replaces_a_stopped_hyperd_and_releases_its_blocked_client() {
     // Probe cadence (~25 s to detect) plus a graceful-then-forced stop of the
     // old process and a cold spawn: more than the kill-and-restart tests need.
-    const BUDGET: Duration = Duration::from_secs(90);
-
     let _lock = acquire_env_lock();
+    let _interval = EnvGuard::remove("HYPERDB_DAEMON_PROBE_INTERVAL");
+    let _failures = EnvGuard::remove("HYPERDB_DAEMON_PROBE_FAILURES");
     let daemon = TestDaemon::start();
     let password = recorded_engine_password(&daemon.state_dir);
-    let conn = engine_connect(&daemon.info.hyperd_endpoint, Some(&password))
+
+    stop_hyperd_and_time_release(&daemon, &password, Duration::from_secs(90))
+        .expect("the blocked client should be released once the daemon replaces hyperd");
+    assert_replacement_hyperd_serves(&daemon, &password);
+}
+
+/// `HYPERDB_DAEMON_PROBE_INTERVAL` and `HYPERDB_DAEMON_PROBE_FAILURES` tune the
+/// probe. One-second probes and two failures replace a stopped hyperd well
+/// inside the ~25 s the defaults need.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn probe_env_vars_speed_up_replacing_a_stopped_hyperd() {
+    let _lock = acquire_env_lock();
+    let _interval = EnvGuard::set("HYPERDB_DAEMON_PROBE_INTERVAL", "1");
+    let _failures = EnvGuard::set("HYPERDB_DAEMON_PROBE_FAILURES", "2");
+    let daemon = TestDaemon::start();
+    let password = recorded_engine_password(&daemon.state_dir);
+
+    let released = stop_hyperd_and_time_release(&daemon, &password, Duration::from_secs(60))
+        .expect("the blocked client should be released");
+    // Two silent probes (1 s apart, 3 s timeout each) plus the old process's
+    // 5 s graceful stop is about 13 s; the defaults would need 30 s or more.
+    assert!(
+        released < Duration::from_secs(22),
+        "tuned probing should release the client well before the default cadence, took {released:?}"
+    );
+    assert_replacement_hyperd_serves(&daemon, &password);
+}
+
+/// `HYPERDB_DAEMON_PROBE_INTERVAL=0` turns probing off, so a stopped hyperd is
+/// left alone: the blocked client is still blocked after the time the default
+/// settings need to replace it.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn probe_interval_zero_disables_replacing_a_stopped_hyperd() {
+    let _lock = acquire_env_lock();
+    let _interval = EnvGuard::set("HYPERDB_DAEMON_PROBE_INTERVAL", "0");
+    let _failures = EnvGuard::remove("HYPERDB_DAEMON_PROBE_FAILURES");
+    let daemon = TestDaemon::start();
+    let password = recorded_engine_password(&daemon.state_dir);
+
+    let released = stop_hyperd_and_time_release(&daemon, &password, Duration::from_secs(45));
+    assert_eq!(
+        released, None,
+        "with probing off nothing should replace a stopped hyperd"
+    );
+}
+
+/// Stop the daemon's hyperd with `SIGSTOP` and run one query against it.
+///
+/// The process stays alive with its socket open, so the query blocks. Returns
+/// how long after the stop that query was released with an error (which is what
+/// killing the process does to it), or `None` if it was still blocked after
+/// `wait`.
+#[cfg(unix)]
+fn stop_hyperd_and_time_release(
+    daemon: &TestDaemon,
+    password: &str,
+    wait: Duration,
+) -> Option<Duration> {
+    let conn = engine_connect(&daemon.info.hyperd_endpoint, Some(password))
         .expect("connect to the shared engine");
     assert_eq!(conn.fetch_scalar::<i32, _>("SELECT 1").unwrap(), 1);
 
     let pid = find_hyperd_pid_for_endpoint(&daemon.info.hyperd_endpoint)
         .expect("should find the hyperd pid");
     stop_pid(pid);
+    let stopped = Instant::now();
 
-    // The client's next call blocks: the process is alive and its socket open.
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let outcome = conn.fetch_scalar::<i32, _>("SELECT 1");
@@ -1889,24 +1957,27 @@ fn hyperd_monitor_replaces_a_stopped_hyperd_and_releases_its_blocked_client() {
         "the query should be hung on the stopped hyperd, not answered"
     );
 
-    // The daemon probes, finds it unresponsive and replaces it. Killing the old
-    // process closes the blocked client's socket, so the call fails rather than
-    // hanging forever.
     let errored = done_rx
-        .recv_timeout(BUDGET)
-        .expect("the blocked client should be released once the daemon replaces hyperd");
+        .recv_timeout(wait.saturating_sub(stopped.elapsed()))
+        .ok()?;
     assert!(
         errored,
         "a call on the replaced engine must fail, not succeed"
     );
+    Some(stopped.elapsed())
+}
 
+/// After a stopped hyperd was replaced, the daemon advertises a live new one
+/// and a fresh client can use it.
+#[cfg(unix)]
+fn assert_replacement_hyperd_serves(daemon: &TestDaemon, password: &str) {
     let new_endpoint = wait_for_live_hyperd_after_kill(
         &daemon.endpoint,
         &daemon.info.hyperd_endpoint,
         RESTART_READINESS_BUDGET_SECS,
     )
     .expect("the daemon should advertise a live replacement hyperd");
-    let fresh = engine_connect(&new_endpoint, Some(&password))
+    let fresh = engine_connect(&new_endpoint, Some(password))
         .expect("a new client should reach the replacement engine");
     assert_eq!(fresh.fetch_scalar::<i32, _>("SELECT 1").unwrap(), 1);
 }

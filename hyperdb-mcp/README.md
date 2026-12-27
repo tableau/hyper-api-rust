@@ -1095,6 +1095,9 @@ Environment:
                                under your user profile on Windows and on a filesystem with Unix
                                modes on Unix, or it cannot be restricted to your account
   HYPERDB_DAEMON_IDLE_TIMEOUT  Opt into idle shutdown (seconds); default: stay resident
+  HYPERDB_DAEMON_PROBE_INTERVAL  Seconds between daemon liveness probes of hyperd (default 5;
+                               0 disables)
+  HYPERDB_DAEMON_PROBE_FAILURES  Consecutive silent probes that restart hyperd (default 3)
 ```
 
 ---
