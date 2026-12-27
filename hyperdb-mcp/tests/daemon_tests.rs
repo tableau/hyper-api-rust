@@ -2007,12 +2007,15 @@ fn idle_probe_cadence_still_replaces_a_stopped_hyperd() {
 }
 
 /// Idle growth ceiling: about two probes at ~2.5 KB each, with headroom.
+#[cfg(unix)]
 const IDLE_LOG_GROWTH_LIMIT: u64 = 8_000;
 /// Active growth floor: 12 one-second probes at ~2.5 KB is ~30 KB; half that
 /// leaves room for probes `hyperd` logs more tersely.
+#[cfg(unix)]
 const ACTIVE_LOG_GROWTH_FLOOR: u64 = 15_000;
 
 /// Total size of `hyperd`'s logs under `state_dir/logs`.
+#[cfg(unix)]
 fn hyperd_log_bytes(state_dir: &Path) -> u64 {
     std::fs::read_dir(state_dir.join("logs"))
         .into_iter()
@@ -2025,6 +2028,7 @@ fn hyperd_log_bytes(state_dir: &Path) -> u64 {
 }
 
 /// How many bytes `hyperd`'s logs grow in `window` with no client attached.
+#[cfg(unix)]
 fn hyperd_log_growth_over(state_dir: &Path, window: Duration) -> u64 {
     let before = hyperd_log_bytes(state_dir);
     std::thread::sleep(window);
