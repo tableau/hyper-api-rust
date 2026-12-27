@@ -1,4 +1,4 @@
-.PHONY: clean clean-test-files clean-doc build build-api build-release build-api-release test test-api test-release test-api-release doc examples download-hyperd verify-hyperd-pin npm-pack check-rhel help
+.PHONY: clean clean-test-files clean-doc build build-api build-release build-api-release test test-api test-release test-api-release doc examples download-hyperd verify-hyperd-pin check-hyperd-version npm-pack check-rhel help
 
 # Environment variables for runtime
 # HYPERD_PATH points to the Hyper server executable.
@@ -29,6 +29,29 @@ ifdef NEED_AUTO_DOWNLOAD
 build build-api build-release build-api-release test test-api test-release test-api-release examples doc: download-hyperd
 endif
 
+# Warn (never fail) when the hyperd in use is not the release pinned in
+# hyperdb-bootstrap/hyperd-version.toml. A stale .hyperd/current survives a
+# `git pull` that bumps the pin, and an exported HYPERD_PATH wins over it, so
+# the suite would otherwise run quietly against the wrong engine. A deliberate
+# A/B run against another engine can silence this: HYPERD_SKIP_VERSION_CHECK=1.
+check-hyperd-version:
+	@if [ -z "$$HYPERD_SKIP_VERSION_CHECK" ]; then \
+		exe="$(HYPERD_PATH)"; [ -d "$$exe" ] && exe="$$exe/hyperd"; \
+		pinned=$$(sed -n 's/^version *= *"\(.*\)"/\1/p' hyperdb-bootstrap/hyperd-version.toml | head -1); \
+		if [ -x "$$exe" ] && [ -n "$$pinned" ]; then \
+			actual=$$("$$exe" --version 2>/dev/null | head -1); \
+			case "$$actual" in *".$$pinned."*) ;; *) \
+				echo "warning: $$exe reports '$$actual' but the pinned hyperd is $$pinned." >&2; \
+				echo "         Run 'make download-hyperd ARGS=--force', or set HYPERD_SKIP_VERSION_CHECK=1 for a deliberate A/B run." >&2;; \
+			esac; \
+		fi; \
+	fi
+
+build build-api build-release build-api-release test test-api test-release test-api-release examples doc: check-hyperd-version
+ifdef NEED_AUTO_DOWNLOAD
+check-hyperd-version: download-hyperd
+endif
+
 # Show help
 help:
 	@echo "Rust Hyper API Makefile"
@@ -46,6 +69,7 @@ help:
 	@echo "  doc            - Generate documentation (only Hyper API crates)"
 	@echo "  npm-pack       - Build npm packages locally (.tgz files for sharing)"
 	@echo "  download-hyperd- Download hyperd into .hyperd/ (pass flags via ARGS=...)"
+	@echo "  check-hyperd-version - Warn if the hyperd in use is not the pinned release (runs automatically)"
 	@echo "  verify-hyperd-pin - HEAD each platform URL for the pinned release (network, for CI)"
 	@echo "  check-rhel     - Build in a UBI9 container with RHEL rust-toolset, no rustup"
 	@echo "  clean          - Remove build artifacts and test files"

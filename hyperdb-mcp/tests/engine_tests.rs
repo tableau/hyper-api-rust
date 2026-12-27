@@ -742,3 +742,34 @@ fn resolve_log_dir_picks_expected_paths() {
         "ephemeral log dir should end with {expected_prefix}, got {ephemeral:?}"
     );
 }
+
+/// A persistent session's log directory is the user's own directory (the
+/// parent of their `.hyper` file); creating it must not restrict it or the
+/// files already in it. An ephemeral session's directory is ours and is
+/// created owner-only.
+#[cfg(unix)]
+#[test]
+fn create_log_dir_leaves_users_persistent_parent_alone() {
+    use hyperdb_mcp::engine::create_log_dir;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
+
+    let user_dir = tempfile::tempdir().unwrap();
+    let notes = user_dir.path().join("notes.txt");
+    std::fs::write(&notes, "x").unwrap();
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(user_dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    create_log_dir(user_dir.path(), true).unwrap();
+    assert_eq!(
+        mode(user_dir.path()),
+        0o755,
+        "user's directory was restricted"
+    );
+    assert_eq!(mode(&notes), 0o644, "user's file was restricted");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let ephemeral = scratch.path().join("hyperdb-mcp-1");
+    create_log_dir(&ephemeral, false).unwrap();
+    assert_eq!(mode(&ephemeral), 0o700);
+}
