@@ -224,7 +224,7 @@ async fn run_mcp_mode(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
     let log_dir = resolve_log_dir(persistent_str.as_deref());
-    if let Err(e) = crate::daemon::state_perms::ensure_owner_only_dir(&log_dir) {
+    if let Err(e) = hyperdb_mcp::engine::create_log_dir(&log_dir, persistent_str.is_some()) {
         eprintln!(
             "warning: failed to create log directory {}: {e} — client logs will go to stderr only",
             log_dir.display()
