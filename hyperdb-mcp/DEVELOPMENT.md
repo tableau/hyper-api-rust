@@ -346,14 +346,19 @@ Neither trigger above fires for a `hyperd` that is alive but not serving (stoppe
 Each probe is a raw TCP connect to the engine endpoint, a PostgreSQL startup packet for an unlisted user, and a wait for the first reply byte. A serving `hyperd` answers at once (an auth request or an error); a wedged one stays silent. A reset or orderly close counts as an answer.
 A run of consecutive silent probes restarts `hyperd` through the same rate-limited `try_restart_hyperd` path. Killing the frozen process closes the blocked client's socket, which turns its hang into a `ConnectionLost`.
 
-The probe checks liveness, never query duration, so long analytics are unaffected. It is tuned by two environment variables, read once when the daemon starts (the daemon inherits them from the client that spawned it, so use `hyperdb-mcp daemon stop` and reconnect to change them):
+The probe checks liveness, never query duration, so long analytics are unaffected. It is tuned by four environment variables, read once when the daemon starts (the daemon inherits them from the client that spawned it, so use `hyperdb-mcp daemon stop` and reconnect to change them):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HYPERDB_DAEMON_PROBE_INTERVAL` | `5` | Seconds between probes; `0` turns probing off. Values below 5 also speed up the exit check, which shares the monitor tick. |
+| `HYPERDB_DAEMON_PROBE_INTERVAL` | `5` | Seconds between probes while a client is active; `0` turns probing off. Values below 5 also speed up the exit check, which shares the monitor tick. |
 | `HYPERDB_DAEMON_PROBE_FAILURES` | `3` | Consecutive silent probes that trigger a restart (at least 1). |
+| `HYPERDB_DAEMON_PROBE_IDLE_INTERVAL` | `60` | Seconds between probes once no client has sent a heartbeat for the active window; `0` keeps the active cadence. Never faster than the active interval. |
+| `HYPERDB_DAEMON_PROBE_ACTIVE_WINDOW` | `300` | Seconds after the last client heartbeat during which the active cadence applies. A fresh daemon counts as active. |
 
-An unparseable value falls back to its default with a warning. With the defaults a wedged `hyperd` is replaced after about 25 s (three probes, each a 5 s tick plus up to a 3 s timeout). Each probe leaves one rejected-startup line in `hyperd`'s log.
+An unparseable value falls back to its default with a warning. With the defaults a wedged `hyperd` is replaced after about 25 s (three probes, each a 5 s tick plus up to a 3 s timeout) while a client is active.
+
+Every probe leaves about 11 lines (2.5 KB) in `hyperd`'s log, which is capped at two 100 MB files, so a fixed 5 s cadence would write about 43 MB a day and push real diagnostics out within days. The idle cadence cuts that about twelvefold for a daemon nobody is using.
+The daemon sees only the clients' `HEARTBEAT` commands (at most one a minute each, sent after a call completes), so a hang that starts while idle is first probed up to 60 s later and replaced after about 85 s. A probe that goes unanswered puts the monitor back on the active cadence until the next answer, so confirmation is never slowed.
 
 ### Client-side recovery
 

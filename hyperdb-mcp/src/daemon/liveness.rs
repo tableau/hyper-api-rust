@@ -28,16 +28,38 @@ use std::time::Duration;
 /// How long one probe may take, connect and reply together.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Environment variable overriding how often the daemon probes `hyperd`, in
-/// whole seconds. `0` turns probing off. Read once, when the daemon starts.
+/// Environment variable overriding how often the daemon probes `hyperd` while
+/// a client is active, in whole seconds. `0` turns probing off. Read once, when
+/// the daemon starts.
 pub(super) const ENV_PROBE_INTERVAL: &str = "HYPERDB_DAEMON_PROBE_INTERVAL";
 
 /// Environment variable overriding how many consecutive silent probes restart
 /// `hyperd` (at least 1). Read once, when the daemon starts.
 pub(super) const ENV_PROBE_FAILURES: &str = "HYPERDB_DAEMON_PROBE_FAILURES";
 
-/// Default time between probes.
+/// Environment variable overriding how often the daemon probes while no client
+/// has been active for [`ENV_PROBE_ACTIVE_WINDOW`], in whole seconds. `0` means
+/// no slowdown: probe at the active interval always. Read once, at start.
+pub(super) const ENV_PROBE_IDLE_INTERVAL: &str = "HYPERDB_DAEMON_PROBE_IDLE_INTERVAL";
+
+/// Environment variable overriding how long after a client's last heartbeat the
+/// daemon keeps probing at the active interval, in whole seconds. Read once, at
+/// start.
+pub(super) const ENV_PROBE_ACTIVE_WINDOW: &str = "HYPERDB_DAEMON_PROBE_ACTIVE_WINDOW";
+
+/// Default time between probes while a client is active.
 const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Default time between probes once the daemon has been idle.
+///
+/// `hyperd` logs every connection (about 11 lines, 2.5 KB for one probe), and
+/// its log is capped at two 100 MB files. At the active interval a resident,
+/// idle daemon would fill that in under five days with probe noise alone.
+const DEFAULT_IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Default time after the last client heartbeat during which the daemon is
+/// still treated as active.
+const DEFAULT_ACTIVE_WINDOW: Duration = Duration::from_secs(300);
 
 /// Default for consecutive failed probes before `hyperd` is declared
 /// unresponsive.
@@ -50,10 +72,15 @@ const DEFAULT_FAILURES_BEFORE_RESTART: u32 = 3;
 /// How the daemon probes: how often, and how many silent probes it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProbeConfig {
-    /// Time between probes; `None` disables probing.
+    /// Time between probes while active; `None` disables probing.
     pub(super) interval: Option<Duration>,
     /// Consecutive silent probes that trigger a restart. Never zero.
     pub(super) failures: u32,
+    /// Time between probes while idle. Never effectively below `interval`;
+    /// zero means "no slowdown".
+    pub(super) idle_interval: Duration,
+    /// How long after the last client heartbeat the daemon counts as active.
+    pub(super) active_window: Duration,
 }
 
 impl Default for ProbeConfig {
@@ -61,50 +88,111 @@ impl Default for ProbeConfig {
         Self {
             interval: Some(DEFAULT_PROBE_INTERVAL),
             failures: DEFAULT_FAILURES_BEFORE_RESTART,
+            idle_interval: DEFAULT_IDLE_PROBE_INTERVAL,
+            active_window: DEFAULT_ACTIVE_WINDOW,
         }
     }
 }
 
+/// The raw text of each probe setting, as read from the environment.
+#[derive(Debug, Default, Clone, Copy)]
+struct RawSettings<'a> {
+    interval: Option<&'a str>,
+    failures: Option<&'a str>,
+    idle_interval: Option<&'a str>,
+    active_window: Option<&'a str>,
+}
+
 impl ProbeConfig {
-    /// Read [`ENV_PROBE_INTERVAL`] and [`ENV_PROBE_FAILURES`]. A value that does
-    /// not parse falls back to its default and is reported as a warning rather
-    /// than stopping the daemon over a tuning knob.
+    /// Read the `HYPERDB_DAEMON_PROBE_*` variables. A value that does not parse
+    /// falls back to its default and is reported as a warning rather than
+    /// stopping the daemon over a tuning knob.
     pub(super) fn from_env() -> Self {
-        let interval = std::env::var(ENV_PROBE_INTERVAL).ok();
-        let failures = std::env::var(ENV_PROBE_FAILURES).ok();
-        let (config, problems) = Self::parse(interval.as_deref(), failures.as_deref());
+        let read = |name: &str| std::env::var(name).ok();
+        let interval = read(ENV_PROBE_INTERVAL);
+        let failures = read(ENV_PROBE_FAILURES);
+        let idle_interval = read(ENV_PROBE_IDLE_INTERVAL);
+        let active_window = read(ENV_PROBE_ACTIVE_WINDOW);
+        let (config, problems) = Self::parse(RawSettings {
+            interval: interval.as_deref(),
+            failures: failures.as_deref(),
+            idle_interval: idle_interval.as_deref(),
+            active_window: active_window.as_deref(),
+        });
         for problem in problems {
             tracing::warn!("{problem}");
         }
         config
     }
 
-    /// Parse the two settings. Returns the resulting config and one message per
+    /// Parse the settings. Returns the resulting config and one message per
     /// value that had to be replaced by its default.
-    fn parse(interval: Option<&str>, failures: Option<&str>) -> (Self, Vec<String>) {
+    fn parse(raw: RawSettings<'_>) -> (Self, Vec<String>) {
         let mut config = Self::default();
         let mut problems = Vec::new();
-        if let Some(raw) = interval {
-            match raw.trim().parse::<u64>() {
-                Ok(0) => config.interval = None,
-                Ok(secs) => config.interval = Some(Duration::from_secs(secs)),
-                Err(_) => problems.push(format!(
-                    "{ENV_PROBE_INTERVAL}={raw:?} is not a whole number of seconds; \
-                     using the default of {}s",
-                    DEFAULT_PROBE_INTERVAL.as_secs()
-                )),
+        let seconds = |text: &str| text.trim().parse::<u64>().ok().map(Duration::from_secs);
+        let mut bad_seconds = |name: &str, text: &str, default: Duration| {
+            problems.push(format!(
+                "{name}={text:?} is not a whole number of seconds; using the default of {}s",
+                default.as_secs()
+            ));
+        };
+        if let Some(text) = raw.interval {
+            match seconds(text) {
+                Some(d) if d.is_zero() => config.interval = None,
+                Some(d) => config.interval = Some(d),
+                None => bad_seconds(ENV_PROBE_INTERVAL, text, DEFAULT_PROBE_INTERVAL),
             }
         }
-        if let Some(raw) = failures {
-            match raw.trim().parse::<u32>() {
+        if let Some(text) = raw.idle_interval {
+            match seconds(text) {
+                Some(d) => config.idle_interval = d,
+                None => bad_seconds(ENV_PROBE_IDLE_INTERVAL, text, DEFAULT_IDLE_PROBE_INTERVAL),
+            }
+        }
+        if let Some(text) = raw.active_window {
+            match seconds(text) {
+                Some(d) => config.active_window = d,
+                None => bad_seconds(ENV_PROBE_ACTIVE_WINDOW, text, DEFAULT_ACTIVE_WINDOW),
+            }
+        }
+        if let Some(text) = raw.failures {
+            match text.trim().parse::<u32>() {
                 Ok(count) if count >= 1 => config.failures = count,
                 _ => problems.push(format!(
-                    "{ENV_PROBE_FAILURES}={raw:?} is not a whole number of at least 1; \
+                    "{ENV_PROBE_FAILURES}={text:?} is not a whole number of at least 1; \
                      using the default of {DEFAULT_FAILURES_BEFORE_RESTART}"
                 )),
             }
         }
         (config, problems)
+    }
+
+    /// Whether a probe is due now.
+    ///
+    /// `idle` is how long since any client heartbeat, `since_last_probe` how
+    /// long since the previous probe (`None` before the first), and `suspect`
+    /// whether the previous probe went unanswered.
+    ///
+    /// An active daemon, or one that is already chasing a silent probe, uses
+    /// the active interval, so a confirmed hang is replaced as fast as ever. A
+    /// daemon nobody has used for a while probes at the idle interval, which is
+    /// what keeps `hyperd`'s log from filling with probe entries.
+    pub(super) fn probe_due(
+        &self,
+        idle: Duration,
+        since_last_probe: Option<Duration>,
+        suspect: bool,
+    ) -> bool {
+        let Some(active) = self.interval else {
+            return false;
+        };
+        let cadence = if suspect || idle < self.active_window {
+            active
+        } else {
+            self.idle_interval.max(active)
+        };
+        since_last_probe.is_none_or(|elapsed| elapsed >= cadence)
     }
 }
 
@@ -322,26 +410,43 @@ mod tests {
         assert!(tracker.record(&down), "the final failure trips the tracker");
     }
 
+    fn parse(interval: Option<&str>, failures: Option<&str>) -> (ProbeConfig, Vec<String>) {
+        ProbeConfig::parse(RawSettings {
+            interval,
+            failures,
+            ..RawSettings::default()
+        })
+    }
+
     #[test]
     fn probe_config_defaults_when_nothing_is_set() {
-        let (config, problems) = ProbeConfig::parse(None, None);
+        let (config, problems) = ProbeConfig::parse(RawSettings::default());
         assert_eq!(config, ProbeConfig::default());
         assert_eq!(config.interval, Some(Duration::from_secs(5)));
         assert_eq!(config.failures, 3);
+        assert_eq!(config.idle_interval, Duration::from_secs(60));
+        assert_eq!(config.active_window, Duration::from_secs(300));
         assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]
     fn probe_config_accepts_valid_overrides() {
-        let (config, problems) = ProbeConfig::parse(Some(" 2 "), Some("5"));
+        let (config, problems) = ProbeConfig::parse(RawSettings {
+            interval: Some(" 2 "),
+            failures: Some("5"),
+            idle_interval: Some("30"),
+            active_window: Some("0"),
+        });
         assert_eq!(config.interval, Some(Duration::from_secs(2)));
         assert_eq!(config.failures, 5);
+        assert_eq!(config.idle_interval, Duration::from_secs(30));
+        assert_eq!(config.active_window, Duration::ZERO);
         assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]
     fn a_zero_interval_disables_probing_without_complaint() {
-        let (config, problems) = ProbeConfig::parse(Some("0"), None);
+        let (config, problems) = parse(Some("0"), None);
         assert_eq!(config.interval, None);
         assert_eq!(problems, Vec::<String>::new());
     }
@@ -349,7 +454,7 @@ mod tests {
     #[test]
     fn unusable_values_fall_back_to_the_defaults_and_say_so() {
         for (interval, failures) in [("fast", "3"), ("5", "0"), ("-1", "x"), ("1.5", "2.5")] {
-            let (config, problems) = ProbeConfig::parse(Some(interval), Some(failures));
+            let (config, problems) = parse(Some(interval), Some(failures));
             // A bad value never leaves a zero count or probing switched off.
             assert!(config.failures >= 1);
             assert!(
@@ -361,9 +466,88 @@ mod tests {
                 "{interval:?}/{failures:?} should have been reported"
             );
         }
-        let (config, problems) = ProbeConfig::parse(Some("fast"), Some("0"));
+        let (config, problems) = parse(Some("fast"), Some("0"));
         assert_eq!(config, ProbeConfig::default());
         assert_eq!(problems.len(), 2);
+
+        let (config, problems) = ProbeConfig::parse(RawSettings {
+            idle_interval: Some("soon"),
+            active_window: Some("-5"),
+            ..RawSettings::default()
+        });
+        assert_eq!(config, ProbeConfig::default());
+        assert_eq!(problems.len(), 2);
+    }
+
+    const ACTIVE: Duration = Duration::from_secs(5);
+    const IDLE: Duration = Duration::from_secs(60);
+    const WINDOW: Duration = Duration::from_secs(300);
+    const JUST_UNDER_ACTIVE: Duration = Duration::from_secs(4);
+    const JUST_UNDER_IDLE: Duration = Duration::from_secs(59);
+
+    fn schedule() -> ProbeConfig {
+        ProbeConfig {
+            interval: Some(ACTIVE),
+            failures: 3,
+            idle_interval: IDLE,
+            active_window: WINDOW,
+        }
+    }
+
+    #[test]
+    fn the_first_probe_is_always_due() {
+        assert!(schedule().probe_due(Duration::ZERO, None, false));
+        assert!(schedule().probe_due(WINDOW * 10, None, false));
+    }
+
+    #[test]
+    fn an_active_daemon_probes_at_the_active_interval() {
+        let recent = Duration::from_secs(10);
+        assert!(!schedule().probe_due(recent, Some(JUST_UNDER_ACTIVE), false));
+        assert!(schedule().probe_due(recent, Some(ACTIVE), false));
+    }
+
+    #[test]
+    fn an_idle_daemon_probes_at_the_idle_interval() {
+        let idle = WINDOW; // the window is exclusive: exactly this is idle
+        assert!(!schedule().probe_due(idle, Some(ACTIVE), false));
+        assert!(!schedule().probe_due(idle, Some(JUST_UNDER_IDLE), false));
+        assert!(schedule().probe_due(idle, Some(IDLE), false));
+    }
+
+    #[test]
+    fn a_silent_probe_brings_back_the_active_interval_even_when_idle() {
+        // Confirming a suspected hang must not wait out the idle interval.
+        assert!(schedule().probe_due(WINDOW * 4, Some(ACTIVE), true));
+        assert!(!schedule().probe_due(WINDOW * 4, Some(JUST_UNDER_ACTIVE), true));
+    }
+
+    #[test]
+    fn a_zero_idle_interval_means_no_slowdown() {
+        let config = ProbeConfig {
+            idle_interval: Duration::ZERO,
+            ..schedule()
+        };
+        assert!(config.probe_due(WINDOW * 4, Some(ACTIVE), false));
+    }
+
+    #[test]
+    fn an_idle_interval_below_the_active_one_is_raised_to_it() {
+        let config = ProbeConfig {
+            idle_interval: Duration::from_secs(1),
+            ..schedule()
+        };
+        assert!(!config.probe_due(WINDOW * 4, Some(Duration::from_secs(2)), false));
+        assert!(config.probe_due(WINDOW * 4, Some(ACTIVE), false));
+    }
+
+    #[test]
+    fn disabled_probing_is_never_due() {
+        let config = ProbeConfig {
+            interval: None,
+            ..schedule()
+        };
+        assert!(!config.probe_due(Duration::ZERO, None, true));
     }
 
     #[test]

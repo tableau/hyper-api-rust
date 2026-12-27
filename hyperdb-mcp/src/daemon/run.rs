@@ -394,6 +394,8 @@ async fn hyperd_monitor(
     if let Some(interval) = probe_config.interval {
         info!(
             interval_secs = interval.as_secs(),
+            idle_interval_secs = probe_config.idle_interval.max(interval).as_secs(),
+            active_window_secs = probe_config.active_window.as_secs(),
             failures = probe_config.failures,
             "hyperd liveness probing enabled"
         );
@@ -430,9 +432,16 @@ async fn hyperd_monitor(
         // the unresponsive process also closes the socket a blocked client is
         // waiting on, which turns that client's hang into a `ConnectionLost` and
         // lets it reconnect to the replacement.
-        let probe_due = probe_config
-            .interval
-            .is_some_and(|i| last_probe.is_none_or(|at| at.elapsed() >= i));
+        //
+        // How often depends on whether a client has been around: the active
+        // interval while one has (or while a silent probe is being confirmed),
+        // the idle interval otherwise, since every probe is a connection that
+        // `hyperd` writes about a dozen log lines for.
+        let probe_due = probe_config.probe_due(
+            state.idle_duration(),
+            last_probe.map(|at| at.elapsed()),
+            liveness.failures() > 0,
+        );
         if !needs_restart && probe_due {
             last_probe = Some(Instant::now());
             let endpoint = info_arc

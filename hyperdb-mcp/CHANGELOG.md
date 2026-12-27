@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **`HYPERDB_DAEMON_PROBE_INTERVAL` and `HYPERDB_DAEMON_PROBE_FAILURES`** tune the daemon's `hyperd` liveness probe. The first is the seconds between probes (default `5`; `0` turns probing off); the second is how many consecutive silent probes restart `hyperd` (default `3`, minimum `1`). Both are read when the daemon starts; an unparseable value falls back to its default with a warning.
+- **`HYPERDB_DAEMON_PROBE_INTERVAL`, `_FAILURES`, `_IDLE_INTERVAL` and `_ACTIVE_WINDOW`** tune the daemon's `hyperd` liveness probe: seconds between probes while a client is active (default `5`; `0` turns probing off), silent probes that restart `hyperd` (`3`), seconds between probes when idle (`60`), and seconds after a client heartbeat that count as active (`300`). An unparseable value falls back to its default with a warning.
 - **A `hyperdb-mcp-linux-arm64-gnu` npm platform package** (Linux arm64, glibc),
   so `npx hyperdb-mcp` resolves on ARM Linux hosts. It bundles the pinned
   `hyperd` for `linux-arm64`.
@@ -155,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **A `hyperd` that is alive but not serving (hung or stopped) is now replaced, and the client blocked on it is released (#242, #118).** The daemon restarted `hyperd` only after it exited or a client reported an error; a wedged one does neither, so one stuck call blocked every tool call. The daemon now probes the engine every 5 s, and three silent probes (about 25 s) trigger the rate-limited restart. It tests liveness, not query duration, so long analytics are unaffected. Daemon mode only.
+- **A `hyperd` that is alive but not serving (hung or stopped) is now replaced, and the client blocked on it is released (#242, #118).** The daemon restarted `hyperd` only after it exited or a client reported an error, so one stuck call blocked every tool call. It now probes the engine (every 5 s while a client is active, 60 s when idle); three silent probes trigger the rate-limited restart. Liveness only, so long analytics are unaffected. Daemon mode only.
 - **With a persistent database, startup no longer restricts the directory holding the `.hyper` file.** The log directory is that file's parent (for example `~/projects`), and the owner-only pass on log directories chmodded it to `0700` and every regular file in it to `0600`. Only the per-process ephemeral log directory is now owner-only; a persistent session's is created if missing and otherwise left alone (`engine::create_log_dir`).
 - **A pre-1.0 daemon overwriting the daemon record no longer stalls startup for about a minute.** A pre-1.0 daemon takes no lock and rewrites `daemon.json` in its own shape, so the client saw a held lock and an unreadable record and polled the full 20 s spawn timeout, again on each engine retry. It now asks the lock holder for its own info and uses that. If the holder does not answer within 2 s it fails with an error naming the pre-1.0 daemon's pid and the file to delete.
 - On Windows a stale pre-1.0 daemon record whose port nobody serves is now removed. The probe gave up on the connect before Windows reported the refusal (about two seconds), treated the port as unknown, and kept the record, so the client stayed in local mode.
