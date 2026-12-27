@@ -264,8 +264,20 @@ pub(super) fn probe_engine(endpoint: &str, timeout: Duration) -> Probe {
         {
             Probe::Unresponsive(format!("no reply within {timeout:?}"))
         }
-        // A reset is the peer talking.
-        Err(_) => Probe::Responsive,
+        // A reset or abort is the peer talking.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Probe::Responsive
+        }
+        // Anything else (e.g. `Interrupted`) is local and says nothing about
+        // hyperd, so it neither proves life nor counts as silence.
+        Err(error) => Probe::Inconclusive(format!("probe read failed: {error}")),
     }
 }
 
