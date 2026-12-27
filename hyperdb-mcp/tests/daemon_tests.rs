@@ -1852,6 +1852,65 @@ fn hyperd_monitor_detects_killed_hyperd_and_restarts() {
     );
 }
 
+/// A `hyperd` that is alive but not serving (here `SIGSTOP`ped) never exits and
+/// never makes a client error, so neither the exit check nor a client report
+/// fires. The daemon's liveness probe must notice, replace it, and in doing so
+/// release the client that was blocked on it (#242, #118).
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "flaky on macOS CI — daemon startup exceeds 150s timeout"
+)]
+fn hyperd_monitor_replaces_a_stopped_hyperd_and_releases_its_blocked_client() {
+    // Probe cadence (~25 s to detect) plus a graceful-then-forced stop of the
+    // old process and a cold spawn: more than the kill-and-restart tests need.
+    const BUDGET: Duration = Duration::from_secs(90);
+
+    let _lock = acquire_env_lock();
+    let daemon = TestDaemon::start();
+    let password = recorded_engine_password(&daemon.state_dir);
+    let conn = engine_connect(&daemon.info.hyperd_endpoint, Some(&password))
+        .expect("connect to the shared engine");
+    assert_eq!(conn.fetch_scalar::<i32, _>("SELECT 1").unwrap(), 1);
+
+    let pid = find_hyperd_pid_for_endpoint(&daemon.info.hyperd_endpoint)
+        .expect("should find the hyperd pid");
+    stop_pid(pid);
+
+    // The client's next call blocks: the process is alive and its socket open.
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = conn.fetch_scalar::<i32, _>("SELECT 1");
+        let _ = done_tx.send(outcome.is_err());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(3)).is_err(),
+        "the query should be hung on the stopped hyperd, not answered"
+    );
+
+    // The daemon probes, finds it unresponsive and replaces it. Killing the old
+    // process closes the blocked client's socket, so the call fails rather than
+    // hanging forever.
+    let errored = done_rx
+        .recv_timeout(BUDGET)
+        .expect("the blocked client should be released once the daemon replaces hyperd");
+    assert!(
+        errored,
+        "a call on the replaced engine must fail, not succeed"
+    );
+
+    let new_endpoint = wait_for_live_hyperd_after_kill(
+        &daemon.endpoint,
+        &daemon.info.hyperd_endpoint,
+        RESTART_READINESS_BUDGET_SECS,
+    )
+    .expect("the daemon should advertise a live replacement hyperd");
+    let fresh = engine_connect(&new_endpoint, Some(&password))
+        .expect("a new client should reach the replacement engine");
+    assert_eq!(fresh.fetch_scalar::<i32, _>("SELECT 1").unwrap(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 #[cfg_attr(
@@ -2585,6 +2644,16 @@ fn kill_pid(pid: u32) {
         .status()
         .expect("kill -9 should run");
     assert!(status.success(), "kill -9 {pid} failed");
+}
+
+/// Send `SIGSTOP` to the given PID: alive, but serving nothing. Unix-only.
+#[cfg(unix)]
+fn stop_pid(pid: u32) {
+    let status = std::process::Command::new("kill")
+        .args(["-STOP", &pid.to_string()])
+        .status()
+        .expect("kill -STOP should run");
+    assert!(status.success(), "kill -STOP {pid} failed");
 }
 
 /// Wait for the daemon to advertise a *live* hyperd after the process serving

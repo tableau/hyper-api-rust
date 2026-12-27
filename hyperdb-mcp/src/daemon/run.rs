@@ -30,6 +30,7 @@ use super::control::HealthEndpoint;
 use super::discovery::{self, DaemonInfo};
 use super::engine_auth::EngineAuth;
 use super::health::{DaemonState, HealthListener};
+use super::liveness::{self, LivenessTracker};
 use super::lock::DaemonLock;
 
 /// How long startup keeps retrying for the daemon lock. A predecessor that was
@@ -382,6 +383,7 @@ async fn hyperd_monitor(
     state_dir: &Path,
     engine_auth: &EngineAuth,
 ) {
+    let mut liveness = LivenessTracker::default();
     loop {
         tokio::time::sleep(HYPERD_POLL_INTERVAL).await;
         if state.should_shutdown() {
@@ -391,7 +393,7 @@ async fn hyperd_monitor(
         // Check liveness and consume the restart-request flag *atomically* with
         // the decision: we only swap-to-false when we're actually committing to
         // act, so a flag set after this point survives to the next tick.
-        let needs_restart = {
+        let mut needs_restart = {
             let mut guard = hyper_state.lock().expect("HyperState mutex poisoned");
             let process_dead = guard.hyper.as_mut().is_none_or(HyperProcess::has_exited);
             // Only consume the flag when we're going to restart anyway, OR
@@ -406,9 +408,45 @@ async fn hyperd_monitor(
             }
         };
 
+        // A process that is running but no longer serving trips neither of the
+        // checks above (a stopped or deadlocked `hyperd` is alive, and its
+        // clients block rather than error, so none reports it). Probe it. Killing
+        // the unresponsive process also closes the socket a blocked client is
+        // waiting on, which turns that client's hang into a `ConnectionLost` and
+        // lets it reconnect to the replacement.
+        if !needs_restart {
+            let endpoint = info_arc
+                .lock()
+                .expect("DaemonInfo mutex poisoned")
+                .hyperd_endpoint
+                .clone();
+            let probe = tokio::task::spawn_blocking(move || {
+                liveness::probe_engine(&endpoint, liveness::PROBE_TIMEOUT)
+            })
+            .await
+            .unwrap_or_else(|e| liveness::Probe::Inconclusive(format!("probe task failed: {e}")));
+            if let liveness::Probe::Unresponsive(reason) = &probe {
+                warn!(
+                    %reason,
+                    consecutive_failures = liveness.failures() + 1,
+                    limit = liveness::FAILURES_BEFORE_RESTART,
+                    "hyperd did not answer a liveness probe"
+                );
+            }
+            if liveness.record(&probe) {
+                error!(
+                    probes = liveness::FAILURES_BEFORE_RESTART,
+                    "hyperd is running but unresponsive; restarting it"
+                );
+                needs_restart = true;
+            }
+        }
+
         if !needs_restart {
             continue;
         }
+        // Whatever happens next replaces the engine the count was about.
+        liveness.reset();
 
         match try_restart_hyperd(
             &hyper_state,
