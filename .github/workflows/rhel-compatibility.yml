@@ -41,18 +41,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # protoc is NOT available from any UBI repository -- see the "Install build
-  # prerequisites" step. Pinned to the version this workspace builds against
-  # locally (libprotoc 35.1).
-  PROTOC_VERSION: '35.1'
-  # sha256 of protoc-${PROTOC_VERSION}-linux-x86_64.zip. Upstream publishes no
-  # checksum file for its releases, so this is computed from the asset and
-  # pinned here. Refresh it alongside PROTOC_VERSION:
-  #   curl -fsSLO https://github.com/protocolbuffers/protobuf/releases/download/vX.Y/protoc-X.Y-linux-x86_64.zip
-  #   sha256sum protoc-X.Y-linux-x86_64.zip
-  PROTOC_SHA256: '6930ebf62bd4ea607b98fff052596c6ee564b9835b4ce172c75a3f53ae9d91b7'
-
 jobs:
   rhel-native:
     name: RHEL rust-toolset (no rustup)
@@ -93,27 +81,8 @@ jobs:
       # enabling it is not an available fallback for the missing protoc.
       - name: Install build prerequisites
         run: |
-          dnf install -y rust-toolset fontconfig-devel git unzip gcc gcc-c++
+          dnf install -y rust-toolset fontconfig-devel git gcc gcc-c++
           dnf clean all
-
-      - name: Install protoc
-        # hyperdb-api-core/build.rs runs tonic_prost_build, which needs protoc.
-        # This is a standing M-OOBE deviation: a published crate should not
-        # require a tool beyond cargo and rustc. The durable fix is to generate
-        # the .rs files at publish time and vendor them into the crate; until
-        # then CI supplies protoc explicitly.
-        #
-        # The archive is unpacked into /usr/local as root, so its integrity is
-        # verified first. Version-pinning alone does not help here: a retagged
-        # or compromised release would still be accepted.
-        run: |
-          set -euo pipefail
-          ZIP="protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/${ZIP}"
-          echo "${PROTOC_SHA256}  ${ZIP}" | sha256sum -c -
-          unzip -q "${ZIP}" -d /usr/local
-          rm "${ZIP}"
-          protoc --version
 
       - uses: actions/checkout@v7
 

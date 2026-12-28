@@ -58,7 +58,10 @@ $ApiCrates = @("hyperdb-api-core", "hyperdb-api")
 $DocCrates = @(
     "hyperdb-api-core",
     "hyperdb-api",
+    "hyperdb-api-derive",
+    "hyperdb-api-node",
     "hyperdb-api-salesforce",
+    "hyperdb-bootstrap",
     "hyperdb-mcp",
     "sea-query-hyperdb"
 )
@@ -229,8 +232,9 @@ function Run-Tests {
     Write-Host "  HYPERD_PATH=$env:HYPERD_PATH"
     Write-Host ""
 
-    $PackageArgs = $Crates | ForEach-Object { "-p", $_ }
-    Invoke-CargoTest -ProfileArgs @() -PackageArgs $PackageArgs
+    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("--workspace")
+    & cargo test --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Tests passed!" -ForegroundColor Green
 }
 
@@ -305,22 +309,32 @@ function Generate-Doc {
     Write-Host "Generating documentation..." -ForegroundColor Cyan
 
     # Mirror the Makefile's `doc` target exactly: document every public
-    # Hyper crate, and enable `hyperdb-api-core/salesforce-auth` so the docs
-    # for that optional code path are also produced. `--no-deps` keeps
-    # output scoped to this workspace.
-    $DocArgs = @("doc", "--no-deps")
-    foreach ($crate in $DocCrates) {
-        $DocArgs += "-p"
-        $DocArgs += $crate
-        if ($crate -eq "hyperdb-api-core") {
-            $DocArgs += "--features"
-            $DocArgs += "hyperdb-api-core/salesforce-auth"
+    # Hyper crate, enable `hyperdb-api-core/salesforce-auth`, and fail on
+    # rustdoc warnings. `--no-deps` keeps output scoped to this workspace.
+    $PrevRustdocFlags = $env:RUSTDOCFLAGS
+    $env:RUSTDOCFLAGS = "-D warnings"
+    try {
+        $DocArgs = @("doc", "--no-deps")
+        foreach ($crate in $DocCrates) {
+            $DocArgs += "-p"
+            $DocArgs += $crate
+            if ($crate -eq "hyperdb-api-core") {
+                $DocArgs += "--features"
+                $DocArgs += "hyperdb-api-core/salesforce-auth"
+            }
         }
-    }
-    & cargo @DocArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Documentation generation failed!" -ForegroundColor Red
-        exit $LASTEXITCODE
+        & cargo @DocArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Documentation generation failed!" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+        & cargo doc --no-deps --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Documentation generation failed for hyperdb-compile-check!" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+    } finally {
+        $env:RUSTDOCFLAGS = $PrevRustdocFlags
     }
     Write-Host "Documentation generated successfully!" -ForegroundColor Green
     Write-Host "Opening documentation in browser..." -ForegroundColor Cyan

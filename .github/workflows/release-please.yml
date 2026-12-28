@@ -190,8 +190,9 @@ jobs:
         if: ${{ steps.release.outputs.pr != '' }}
         run: |
           set -euo pipefail
-          if git diff --quiet -- Cargo.lock; then
-            echo "Cargo.lock unchanged — nothing to verify."
+          LOCKFILES="Cargo.lock hyperdb-compile-check/Cargo.lock"
+          if git diff --quiet -- $LOCKFILES; then
+            echo "Lockfiles unchanged — nothing to verify."
             exit 0
           fi
           # Layer 1: catch lockfile-format-version changes. The
@@ -199,9 +200,9 @@ jobs:
           # versions are always quoted (`version = "0.2.1"`). A
           # `^[+-]version = [0-9]+$` line in the diff is necessarily
           # the format header.
-          if git diff -- Cargo.lock | grep -Eq '^[+-]version = [0-9]+$'; then
-            echo "::error::Cargo.lock format version changed — refusing to commit."
-            git diff -- Cargo.lock | head -10
+          if git diff -- $LOCKFILES | grep -Eq '^[+-]version = [0-9]+$'; then
+            echo "::error::Lockfile format version changed — refusing to commit."
+            git diff -- $LOCKFILES | head -10
             exit 1
           fi
           # Layer 2: enumerate workspace members at runtime, then
@@ -222,23 +223,27 @@ jobs:
             } \
             | jq -r '.packages[] | select(.source==null) | .name' \
             | sort -u)
-          CHANGED=$(git diff -U1 -- Cargo.lock \
-            | awk '/^ name = / { gsub(/"/, "", $3); name=$3 } /^[+-]version = / { print name }' \
-            | sort -u)
           UNEXPECTED=""
-          for pkg in $CHANGED; do
-            case " $(echo $WORKSPACE | tr '\n' ' ') " in
-              *" $pkg "*) ;;
-              *) UNEXPECTED="$UNEXPECTED $pkg" ;;
-            esac
+          for lockfile in $LOCKFILES; do
+            if git diff --quiet -- "$lockfile"; then
+              continue
+            fi
+            CHANGED=$(git diff -U1 -- "$lockfile" \
+              | awk '/^ name = / { gsub(/"/, "", $3); name=$3 } /^[+-]version = / { print name }' \
+              | sort -u)
+            for pkg in $CHANGED; do
+              case " $(echo $WORKSPACE | tr '\n' ' ') " in
+                *" $pkg "*) ;;
+                *) UNEXPECTED="$UNEXPECTED $lockfile:$pkg" ;;
+              esac
+            done
           done
           if [ -n "$UNEXPECTED" ]; then
-            echo "::error::Cargo.lock sync touched non-workspace packages:$UNEXPECTED"
-            git diff -- Cargo.lock | head -120
+            echo "::error::Lockfile sync touched non-workspace packages:$UNEXPECTED"
+            git diff -- $LOCKFILES | head -120
             exit 1
           fi
-          echo "Cargo.lock changes touched only workspace members:"
-          echo "$CHANGED"
+          echo "Lockfile changes touched only workspace members."
 
       - name: Commit Cargo.lock if changed
         if: ${{ steps.release.outputs.pr != '' }}

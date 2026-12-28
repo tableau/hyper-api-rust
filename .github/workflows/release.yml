@@ -90,9 +90,9 @@ jobs:
           REQUIRED_JSON='[
             "rustfmt","clippy (ubuntu-24.04)","clippy (windows-2025)",
             "msrv (1.88)","doc","cargo-audit","cargo-deny",
-            "version consistency","publish dry-run",
-            "test (ubuntu-24.04)","test (macos-26)","test (windows-2025)",
-            "hyperdb-api-node (build + smoke)"
+            "version consistency","publish dry-run","third-party licenses",
+            "test (ubuntu-24.04)","test (ubuntu-24.04-arm)","test (macos-26)","test (windows-2025)",
+            "hyperdb-api-node (build + smoke)","hyperdb-api-node (build + smoke, linux-arm64)"
           ]'
           EXPECTED=$(echo "$REQUIRED_JSON" | jq 'length')
           for i in $(seq 1 "$MAX_ATTEMPTS"); do
@@ -128,7 +128,7 @@ jobs:
         # `cargo run --release -p hyperdb-bootstrap -- verify`
         # tried to compile build scripts. Keeping the package list
         # in sync with the publish job below.
-        run: sudo apt-get update -q && sudo apt-get install -y mold protobuf-compiler
+        run: sudo apt-get update -q && sudo apt-get install -y mold
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
@@ -155,7 +155,7 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.event.release.tag_name || github.ref }}
 
       - name: Install system libraries
-        run: sudo apt-get update -q && sudo apt-get install -y libfontconfig1-dev mold protobuf-compiler
+        run: sudo apt-get update -q && sudo apt-get install -y libfontconfig1-dev mold
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
