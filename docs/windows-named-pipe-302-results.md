@@ -151,7 +151,135 @@ p95 deltas for run 2 / run 3: connect -8.1% / +1.2%, `SELECT 1` -10.2% /
   about 8 points (+3.2% to +11.5%).
 - Sizes above 1M rows were not measured, so where the penalty saturates is
   unknown.
-- Results are for the sync client only; the async `NamedPipeClient` path that
-  the guide blames for the -76% was not exercised.
+- The micro-benchmark above uses the sync client only; the async
+  `NamedPipeClient` path is covered by Part 3.
 - These figures are latency micro-measurements and are not comparable to the
   100M-row suite tables.
+
+## Part 3: full `benchmark_suite`, 100M rows, TCP vs Named Pipe
+
+Same suite and configuration as the Windows section of
+`docs/BENCHMARK_GUIDE.md`: `benchmark_suite 100000000 4`, release build, once
+with the default transport and once with `BENCH_TRANSPORT=ipc`. Five runs per
+transport, **interleaved** (round 1 TCP then IPC, round 2 IPC then TCP,
+alternating), so drift lands on both arms. The transport banner in each run's
+stdout was checked (`Transport: Tcp` / `Ipc`, `Rows per workload: 100.00M`) for
+all ten runs; all ten exited 0.
+
+- **Date:** 2026-12-27, 16:55-17:30 local
+- **Host:** Intel Core i9-10980XE (18 physical / 36 logical cores), 127.8 GB
+  RAM, Windows 11 (26200), x86_64
+- **Toolchain:** rustc 1.95.0, `hyperdb-api` 1.0.0-rc.7
+- **hyperd:** `main.0.0.27579.r177441d5` from `.hyperd/current` (the pin)
+- **Machine state:** all killable `hyperd.exe` processes were killed before
+  every run. Two idle `hyperd` processes survived each time and are *not*
+  excluded from the measurement: one owned by `TabBridgeClientWorker.exe`
+  (cannot be terminated from this session; "Access denied") and one respawned
+  within seconds by a `hyperdb-mcp` watchdog. Both sat at ~40-50 MB and ~0 CPU.
+  Other applications on the host were not closed.
+
+### Results (medians of 5 runs)
+
+Throughput in M rows/s (higher is better), except `query.aggregation`, which is
+queries/s. Δ is IPC vs TCP on the median; negative means the pipe is slower.
+"Ranges overlap" says whether the TCP and IPC min-max ranges intersect; a
+`NO` means every IPC run was on one side of every TCP run.
+
+| Workload | Variant | Flavor | TCP median | TCP min–max | IPC median | IPC min–max | Δ median | Ranges overlap |
+|---|---|---|---:|---|---:|---|---:|---|
+| insert.bulk | Inserter (HyperBinary) | sync | 4.10 | 3.86–4.16 | 4.31 | 4.24–4.73 | +5.2% | NO |
+| insert.bulk | ChunkSender × 4 | sync | 3.96 | 3.81–4.07 | 4.50 | 4.11–4.87 | +13.6% | NO |
+| insert.bulk | AsyncInserter (HyperBinary) | async | 4.06 | 3.72–4.24 | 4.54 | 4.34–4.74 | +11.6% | NO |
+| insert.bulk | AsyncArrowInserter | async | 9.38 | 9.07–9.94 | 9.32 | 8.89–10.37 | -0.6% | yes |
+| insert.bulk | AsyncArrowInserter × 4 | async | 9.97 | 8.78–10.80 | 10.05 | 7.33–11.10 | +0.8% | yes |
+| insert.bulk | spawn_blocking+ChunkSender × 4 | async | 10.02 | 8.71–10.42 | 10.79 | 10.17–11.47 | +7.7% | yes |
+| query.full_scan | single connection | sync | 5.08 | 4.82–5.17 | 4.60 | 4.40–4.88 | -9.5% | yes |
+| query.full_scan | single connection | async | 4.30 | 4.13–4.55 | 1.24 | 1.19–1.42 | -71.2% | NO |
+| query.full_scan | 4 parallel connections | async | 11.98 | 10.94–12.59 | 5.09 | 4.73–5.53 | -57.5% | NO |
+| query.filtered | single connection | sync | 6.10 | 5.67–6.26 | 6.28 | 6.12–6.70 | +2.8% | yes |
+| query.filtered | single connection | async | 5.34 | 5.06–5.50 | 3.19 | 2.90–3.59 | -40.3% | NO |
+| query.filtered | 4 parallel connections | async | 11.60 | 11.18–13.11 | 8.04 | 7.81–9.44 | -30.7% | NO |
+| query.aggregation | single connection | sync | 40/s | 34/s–65/s | 37/s | 33/s–58/s | -6.3% | yes |
+| query.aggregation | single connection | async | 39/s | 34/s–41/s | 50/s | 38/s–64/s | +29.4% | yes |
+| query.aggregation | 4 parallel connections | async | 68/s | 64/s–80/s | 72/s | 64/s–76/s | +7.0% | yes |
+
+### Per-run values
+
+M rows/s per run, round 1 to 5, TCP then IPC for each workload
+(`query.aggregation` omitted; see table above for its queries/s).
+
+```text
+insert.bulk Inserter (HyperBinary) sync
+  tcp [4.1, 3.86, 4.0, 4.11, 4.16]
+  ipc [4.31, 4.24, 4.29, 4.73, 4.56]
+insert.bulk ChunkSender × 4 sync
+  tcp [3.81, 3.93, 3.96, 4.04, 4.07]
+  ipc [4.11, 4.5, 4.31, 4.87, 4.59]
+insert.bulk AsyncInserter (HyperBinary) async
+  tcp [4.06, 3.72, 3.82, 4.19, 4.24]
+  ipc [4.34, 4.54, 4.51, 4.66, 4.74]
+insert.bulk AsyncArrowInserter async
+  tcp [9.35, 9.44, 9.38, 9.94, 9.07]
+  ipc [9.32, 10.37, 8.89, 9.81, 9.04]
+insert.bulk AsyncArrowInserter × 4 async
+  tcp [9.97, 10.8, 10.37, 9.7, 8.78]
+  ipc [7.33, 11.1, 9.33, 10.99, 10.05]
+insert.bulk spawn_blocking+ChunkSender × 4 async
+  tcp [9.47, 10.37, 8.71, 10.42, 10.02]
+  ipc [10.47, 11.18, 10.17, 11.47, 10.79]
+query.full_scan single connection sync
+  tcp [4.82, 5.11, 5.07, 5.08, 5.17]
+  ipc [4.88, 4.53, 4.4, 4.75, 4.6]
+query.full_scan single connection async
+  tcp [4.13, 4.3, 4.28, 4.52, 4.55]
+  ipc [1.19, 1.24, 1.24, 1.42, 1.2]
+query.full_scan 4 parallel connections async
+  tcp [11.38, 11.98, 12.59, 10.94, 12.21]
+  ipc [4.73, 5.09, 5.25, 5.53, 4.81]
+query.filtered single connection sync
+  tcp [6.1, 5.67, 6.15, 6.26, 5.87]
+  ipc [6.68, 6.24, 6.7, 6.12, 6.28]
+query.filtered single connection async
+  tcp [5.34, 5.06, 5.06, 5.5, 5.43]
+  ipc [2.9, 3.1, 3.39, 3.59, 3.19]
+query.filtered 4 parallel connections async
+  tcp [11.33, 13.11, 11.18, 11.6, 12.09]
+  ipc [8.04, 8.12, 9.44, 7.81, 8.0]
+```
+
+Raw per-run stdout, `.md` and `.json` for all ten runs, plus the driver
+script and `progress.log`, are in `D:\tmp\bench302\` on the test host (not
+committed).
+
+### Reading
+
+- **The guide's Windows regression reproduces on the pinned engine, for async
+  reads.** `query.full_scan` async single connection is -71% here (guide:
+  -76%), async x4 is -57% (guide: -70%), and `query.filtered` async is -40%
+  (guide: -43%). In all three cases every IPC run is slower than every TCP run.
+- **Sync reads are much milder than the guide recorded.** Sync full scan is
+  -9.5% (guide: -29%) and the ranges overlap; sync filtered is +2.8% (guide:
+  -10%), also overlapping. The "sync -29%" figure in the issue was not
+  reproduced on this host.
+- **Pipe inserts win on the HyperBinary paths, by less than the guide's
+  34-41%:** sync `Inserter` +5%, sync `ChunkSender x4` +14%, `AsyncInserter`
+  +12%, and none of the IPC and TCP ranges overlap. Arrow inserters are flat
+  (-0.6% and +0.8%, overlapping).
+- **`query.aggregation` is noise-dominated** (tiny result sets, 10-40 queries per
+  run, wide min-max); no conclusion should be drawn from the +29% async figure.
+- **MCP relevance:** consistent with Part 2. The regression is a bulk async
+  streaming effect, not a latency effect; the small-query and moderate-fetch
+  paths an MCP server uses are not affected.
+
+### Limits
+
+- One host and one build; the guide's Windows table came from a different
+  machine, so absolute rates differ (e.g. sync full scan here is 4.6-5.1 M/s
+  vs 5.0-7.1 M/s there) and only the TCP-vs-IPC deltas are comparable.
+- Five runs; the guide notes ±25-35% run-to-run spread on some paths, and
+  `AsyncArrowInserter x4` over IPC ranged 7.33-11.10 M/s, so small deltas on
+  the Arrow paths should not be read as real.
+- Idle `hyperd` processes were present (see Machine state).
+- The mechanism (the guide attributes the async read gap to tokio
+  `NamedPipeClient::poll_read`) was **not** investigated; this run only
+  quantifies the effect. No tuning was attempted.
