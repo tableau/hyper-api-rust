@@ -545,7 +545,7 @@ All commit messages **must** follow the format `<type>(<scope>): <subject>` — 
 
 - **Root [`CHANGELOG.md`](CHANGELOG.md) — never hand-edit.** It is release-please-generated, has no `## [Unreleased]` section, and is the only `changelog-path` in `release-please-config.json`.
 - **The nine per-crate `CHANGELOG.md` files — hand-maintained.** Each carries exactly one `## [Unreleased]` section and none appear in release-please's `packages` or `extra-files`. This reminder applies to these. `hyperdb-compile-check` is the ninth: it is published (`release.yml` does so explicitly, since it declares its own `[workspace]` and `--workspace` cannot see it) but was missing from this list, which is why it had no changelog until 1.0.0.
-- **The npm sub-package changelogs** under `hyperdb-api-node/npm/*/` and `hyperdb-mcp/npm/*/` — leave alone; they have no `## [Unreleased]` section.
+- **Any remaining npm sub-package changelogs** under `hyperdb-api-node/npm/*/` — leave alone; they have no `## [Unreleased]` section. (The orphan `0.1.3` changelogs under `hyperdb-mcp/npm/` were deleted for 1.0.0.)
 
  Nothing rolls a per-crate `## [Unreleased]` section over into a dated one
  when a release ships; that is a manual maintainer step

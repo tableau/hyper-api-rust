@@ -312,8 +312,9 @@ On `STOP` the daemon acts at once: `DaemonState::request_shutdown` stores a
 is removed, the listener joined, `hyperd` dropped and the lock released in that
 order without waiting for the 5 s `hyperd` monitor poll. A daemon started while
 its predecessor is still exiting retries the lock within `STARTUP_WAIT` (10 s);
-`SPAWN_TIMEOUT` (20 s) covers that wait plus `hyperd`'s own start. `hyperdb-mcp daemon stop` waits for the same lock and
-reports success only once it is free.
+`SPAWN_TIMEOUT` (20 s) covers that wait plus `hyperd`'s own start.
+`hyperdb-mcp daemon stop` waits for the same lock and reports success only once
+it is free.
 
 **Idle shutdown is opt-in.** `DaemonConfig.idle_timeout` is `Option<Duration>`,
 set only when `--idle-timeout` or `HYPERDB_DAEMON_IDLE_TIMEOUT` is provided

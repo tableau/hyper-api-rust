@@ -315,8 +315,9 @@ state directory whose ACL lets anyone besides you, `SYSTEM` or Administrators
 in as untrusted and use local mode. If you override the location, keep it on a
 filesystem that can carry those permissions — on Unix one that supports Unix
 modes (a network share or a FAT/exFAT volume takes its modes from mount
-options instead), on Windows NTFS. The daemon refuses to start when it cannot tighten the state directory or
-publish `daemon.json` into a file readable by you alone.
+options instead), on Windows NTFS. Failing to tighten the state directory is logged and tolerated; the daemon
+refuses to start if the directory then fails the trust check, or if it cannot
+keep `daemon.json` readable by you alone.
 
 For installation and configuration diagnostics that also work before MCP can start, use the native doctor command:
 
@@ -691,10 +692,10 @@ Nine tools cover the surface:
 | Tool | Purpose | Parameters |
 |---|---|---|
 | `kv_set` | Write/overwrite a value (upsert) | `store`, `key`, `value`, `value_path`, `database`, `persist` |
-| `kv_set_many` | Atomically write an `entries` or `values` batch, optionally skipping existing keys | `store`, `entries`, `values`, `overwrite`, `database`, `persist` |
+| `kv_set_many` | Atomically write an `entries` batch, optionally skipping existing keys | `store`, `entries`, `overwrite`, `database`, `persist` |
 | `kv_get` | Read a value by store + key (`value` is null when absent, not an error) | `store`, `key`, `database`, `persist` |
 | `kv_delete` | Remove one key (`{deleted: true/false}`, no error on unknown key) | `store`, `key`, `database`, `persist` |
-| `kv_list` | List all keys in a store, sorted ascending | `store`, `database`, `persist` |
+| `kv_list` | List all keys in a store, sorted ascending (or full `(key, value)` pairs with `values: true`) | `store`, `values`, `database`, `persist` |
 | `kv_list_stores` | List store namespaces that currently hold data | `database`, `persist` |
 | `kv_size` | Count keys in a store | `store`, `database`, `persist` |
 | `kv_pop` | Destructively read-and-remove the lowest-keyed entry (atomic) | `store`, `database`, `persist` |

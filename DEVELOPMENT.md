@@ -678,14 +678,10 @@ cargo run -p hyperdb-api --release --example benchmark 100000000 # 100M rows
 **gRPC benchmarks:**
 
 ```bash
-# Quick sanity check (1M rows)
-cargo run --release -p hyperdb-api --example grpc_benchmark_tests -- benchmark_quick --nocapture
-
-# Full scale comparison (100K to 100M rows)
-cargo run --release -p hyperdb-api --example grpc_benchmark_tests -- benchmark_all_modes_all_scales --nocapture --test-threads=1
-
-# Complex workload (100M rows x 12 columns, ~1.5 GB)
-cargo run --release -p hyperdb-api --example grpc_benchmark_tests -- benchmark_100m_complex --nocapture --test-threads=1
+# Runs all three gRPC benchmarks sequentially: benchmark_quick (1M rows),
+# benchmark_all_modes_all_scales (100K to 100M rows), and benchmark_100m_complex
+# (100M rows x 12 columns, ~1.5 GB).
+cargo run --release -p hyperdb-api --example grpc_benchmark_tests
 ```
 
 ### Performance Comparison: Rust vs C++
