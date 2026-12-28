@@ -129,8 +129,9 @@ npm install -g hyperdb-mcp
 ```
 
 Supported platforms: macOS ARM64 (Apple Silicon), Linux x64 (glibc),
-Windows x64. Intel macOS is built-from-source only at the moment — see
-the platform table in [`hyperdb-mcp/README.md`](hyperdb-mcp/README.md#installation).
+Linux ARM64 (glibc), Windows x64. Intel macOS is built-from-source only at the
+moment — see the platform table in
+[`hyperdb-mcp/README.md`](hyperdb-mcp/README.md#installation).
 
 **Via crates.io** (compiles from source; no bundled `hyperd`):
 
@@ -230,15 +231,17 @@ async fn main() -> Result<()> {
 |-------|---------|-----------|
 | **[hyperdb-api](hyperdb-api/README.md)** | High-level API — connections, inserters, catalog, Arrow, pooling | crates.io |
 | **[hyperdb-api-core](hyperdb-api-core/README.md)** | Internal implementation details (types, protocol, client). Not a public API — depend on `hyperdb-api` instead. | crates.io |
+| **[hyperdb-api-derive](hyperdb-api-derive/README.md)** | `#[derive(FromRow)]`, `#[derive(Table)]`, `query_as!`, and `query_scalar!` macros | crates.io |
+| **[hyperdb-compile-check](hyperdb-compile-check/README.md)** | Internal compile-time SQL validation crate used by `hyperdb-api-derive` | crates.io |
 | **[hyperdb-api-salesforce](hyperdb-api-salesforce/README.md)** | Salesforce Data Cloud OAuth authentication | crates.io |
-| **[hyperdb-mcp](hyperdb-mcp/README.md)** | MCP server for LLM-driven SQL analytics on `.hyper` files. Semver covers the MCP tool surface; the Rust library target is not a public API. | crates.io |
+| **[hyperdb-mcp](hyperdb-mcp/README.md)** | MCP server for LLM-driven SQL analytics on `.hyper` files. Semver covers the MCP tool surface; the Rust library target is not a public API. | crates.io, npm |
 | **[sea-query-hyperdb](sea-query-hyperdb/README.md)** | HyperDB dialect backend for sea-query | crates.io |
 | **[hyperdb-api-node](hyperdb-api-node/README.md)** | Node.js/TypeScript bindings via napi-rs | npm |
-| **[hyperdb-bootstrap](hyperdb-bootstrap/README.md)** | Download the `hyperd` executable from Tableau's release packages | crates.io |
+| **[hyperdb-bootstrap](hyperdb-bootstrap/README.md)** | Download the `hyperd` executable from PyPI `tableauhyperapi` wheels | crates.io |
 
 ## Examples
 
-The API ships 14 examples in `hyperdb-api/examples/` plus 2 companion crate examples.
+The API ships 19 examples in `hyperdb-api/examples/` plus 2 companion crate examples.
 
 ### Core Examples
 
@@ -362,7 +365,7 @@ See [hyperdb-api-node/README.md](hyperdb-api-node/README.md) for full documentat
 
 | Platform | Status | Build Tool |
 |----------|--------|------------|
-| Linux (x86_64) | Supported | `make build` |
+| Linux (x86_64 & ARM64) | Supported | `make build` |
 | macOS (ARM & x64) | Supported | `make build` |
 | Windows | Supported | `.\build.ps1 build` |
 | WSL | Supported | `make build` |
@@ -413,7 +416,7 @@ using nothing but the distro toolchain. Reproduce it locally with
 | Resource | Description |
 |----------|-------------|
 | **[hyperdb-api/README.md](hyperdb-api/README.md)** | Full user guide for the `hyperdb-api` crate |
-| **[docs/WHATS_NEW_0.4.md](docs/WHATS_NEW_0.4.md)** | Highlights of the 0.4.0 release |
+| **[docs/MIGRATING_1.0.md](docs/MIGRATING_1.0.md)** | Migrating from 0.7.x to 1.0.0 |
 | **[docs/ROW_MAPPING.md](docs/ROW_MAPPING.md)** | The five ways to map result rows into Rust values |
 | **[hyperdb-api-derive/README.md](hyperdb-api-derive/README.md)** | `#[derive(FromRow)]`, `#[derive(Table)]`, and compile-time SQL validation |
 | **[DEVELOPMENT.md](DEVELOPMENT.md)** | Architecture, building, testing, benchmarks — for contributors |

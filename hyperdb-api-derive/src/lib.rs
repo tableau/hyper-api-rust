@@ -3,18 +3,14 @@
 
 //! Procedural macros for `hyperdb-api`.
 //!
-//! Currently exposes `#[derive(FromRow)]`, which generates an
-//! [`hyperdb_api::FromRow`] impl for a struct by mapping each field
-//! to a column with the matching name.
-//!
-//! Re-exported by `hyperdb-api` so callers don't need to add this
-//! crate as a direct dependency. Use it as `use hyperdb_api::FromRow;`
-//! and `#[derive(FromRow)]` on a struct.
+//! Currently exposes `#[derive(FromRow)]`, `#[derive(Table)]`, `query_as!`,
+//! and `query_scalar!`. Add `hyperdb-api-derive` as a direct dependency in
+//! `Cargo.toml` — it is **not** re-exported by `hyperdb-api`.
 //!
 //! # Example
 //!
 //! ```ignore
-//! use hyperdb_api::FromRow;
+//! use hyperdb_api_derive::FromRow;
 //!
 //! #[derive(FromRow)]
 //! struct User {
