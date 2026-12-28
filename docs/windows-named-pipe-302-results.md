@@ -269,7 +269,10 @@ committed).
   run, wide min-max); no conclusion should be drawn from the +29% async figure.
 - **MCP relevance:** consistent with Part 2. The regression is a bulk async
   streaming effect, not a latency effect; the small-query and moderate-fetch
-  paths an MCP server uses are not affected.
+  paths an MCP server uses are not affected. It also cannot reach MCP query
+  traffic at all: the daemon starts its engine with `TransportMode::Tcp`
+  (loopback TCP only, `hyperdb-mcp/src/daemon/run.rs`), and the named pipe
+  carries only the daemon's health endpoint.
 
 ### Limits
 
