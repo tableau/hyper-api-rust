@@ -2,6 +2,7 @@
 
 ## [1.0.0](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.8...v1.0.0) (2026-12-28)
 
+First stable release of `hyper-api-rust`, graduating from `1.0.0-rc.8`. For upgrading from `0.7.x`, see [`docs/MIGRATING_1.0.md`](docs/MIGRATING_1.0.md); the full release-candidate history is in the `1.0.0-rc.1`–`1.0.0-rc.8` sections below.
 
 ### Bug Fixes
 
