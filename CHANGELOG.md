@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.8...v1.0.0) (2026-12-28)
+
+
+### Bug Fixes
+
+* **ci:** fall back to pwsh ZipFile when unzip is absent on Windows ([#429](https://github.com/tableau/hyper-api-rust/issues/429)) ([b6caff2](https://github.com/tableau/hyper-api-rust/commit/b6caff2000ff8497a8e0579c1b1ba23ea18c13f2))
+* **mcp:** report the persistent database's table and row counts in status ([#431](https://github.com/tableau/hyper-api-rust/issues/431)) ([55d3d45](https://github.com/tableau/hyper-api-rust/commit/55d3d45cf17d867893655b81bf3bfd685b499be8))
+
+
+### Miscellaneous Chores
+
+* release 1.0.0 ([#433](https://github.com/tableau/hyper-api-rust/issues/433)) ([5c434d6](https://github.com/tableau/hyper-api-rust/commit/5c434d60e4cc03b6df5bcffab02584b02c8651e9))
+
 ## [1.0.0-rc.8](https://github.com/tableau/hyper-api-rust/compare/v1.0.0-rc.7...v1.0.0-rc.8) (2026-12-28)
 
 
