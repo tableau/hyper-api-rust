@@ -204,8 +204,13 @@ jobs:
       - name: Extract hyperd from archive
         run: |
           set -euo pipefail
-          mkdir -p hyperd-extracted
-          unzip -q hyperd-archive.whl -d hyperd-raw
+          mkdir -p hyperd-extracted hyperd-raw
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q hyperd-archive.whl -d hyperd-raw
+          else
+            # windows-2025 Git Bash does not include `unzip`; use .NET ZipFile via pwsh.
+            pwsh -NoProfile -Command 'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path "hyperd-archive.whl").Path, (Resolve-Path "hyperd-raw").Path, $true)'
+          fi
           # Find the lib/hyper or bin/hyper directory (matches extract.rs
           # logic). The wheel lays the engine out at tableauhyperapi/bin/hyper/
           # on every platform, so in practice the bin/hyper branch matches;
