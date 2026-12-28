@@ -1130,7 +1130,7 @@ impl AuthenticatedGrpcClient {
 
         // Build query parameter
         let query_param = QueryParam {
-            query: sql.to_string(),
+            sql: sql.to_string(),
             databases: vec![AttachedDatabase {
                 path: lakehouse,
                 alias: String::new(),
