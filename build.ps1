@@ -232,7 +232,8 @@ function Run-Tests {
     Write-Host "  HYPERD_PATH=$env:HYPERD_PATH"
     Write-Host ""
 
-    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("--workspace")
+    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("--workspace", "--exclude", "hyperdb-api-node", "--exclude", "hyperdb-bootstrap")
+    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("-p", "hyperdb-bootstrap")
     & cargo test --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Tests passed!" -ForegroundColor Green
@@ -253,8 +254,10 @@ function Run-TestsRelease {
     Write-Host "  HYPERD_PATH=$env:HYPERD_PATH"
     Write-Host ""
 
-    $PackageArgs = $Crates | ForEach-Object { "-p", $_ }
-    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs $PackageArgs
+    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs @("--workspace", "--exclude", "hyperdb-api-node", "--exclude", "hyperdb-bootstrap")
+    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs @("-p", "hyperdb-bootstrap")
+    & cargo test --release --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Tests passed!" -ForegroundColor Green
 }
 

@@ -119,9 +119,9 @@ jobs:
         # docs/RUST_GUIDELINES.md). Warnings are treated as errors.
         env:
           HYPERD_PATH: ${{ github.workspace }}/.hyperd/current
-        run: |
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo clippy --manifest-path hyperdb-compile-check/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Clippy (hyperdb-compile-check, all targets)
+        run: cargo clippy --manifest-path hyperdb-compile-check/Cargo.toml --all-targets -- -D warnings
 
   msrv:
     # Compiles against the declared MSRV floor so `rust-version` is enforced by

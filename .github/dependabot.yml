@@ -39,9 +39,7 @@ updates:
       tonic-prost:
         patterns:
           - "tonic"
-          - "tonic-build"
           - "tonic-prost"
-          - "tonic-prost-build"
           - "prost"
           - "prost-types"
       # arrow-rs ships `arrow` and `parquet` together at the same version.
@@ -78,11 +76,7 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "tonic"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "tonic-build"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "tonic-prost"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "tonic-prost-build"
         update-types: ["version-update:semver-major"]
       - dependency-name: "prost"
         update-types: ["version-update:semver-major"]

@@ -152,12 +152,12 @@ jobs:
       # Why not `cargo update --workspace [--offline]`: `--workspace`
       # doesn't prevent external dep re-resolution from the cache,
       # and `--offline` makes it brittle.
-      # NOTE: this step intentionally does NOT install protoc / system
-      # libs. `cargo metadata` only resolves the dependency graph — it
-      # does not compile build.rs or proc-macros. Do NOT extend this
-      # step to run `cargo build` / `cargo check` without first
-      # installing the system libraries used by the test/release
-      # workflows (libfontconfig1-dev, mold, protobuf-compiler).
+      # NOTE: this step intentionally does NOT install system libs.
+      # `cargo metadata` only resolves the dependency graph — it does
+      # not compile build.rs or proc-macros. Do NOT extend this step
+      # to run `cargo build` / `cargo check` without first installing
+      # the system libraries used by the test/release workflows
+      # (libfontconfig1-dev, mold).
       - name: Sync Cargo.lock with bumped workspace versions
         if: ${{ steps.release.outputs.pr != '' }}
         # Two lockfiles need this, not one. hyperdb-compile-check declares its

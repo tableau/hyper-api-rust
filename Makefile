@@ -151,7 +151,8 @@ test-release:
 	@echo "Environment:"
 	@echo "  HYPERD_PATH=$(HYPERD_PATH)"
 	@echo ""
-	cargo test --release --workspace
+	cargo test --release --workspace --exclude hyperdb-api-node --exclude hyperdb-bootstrap
+	cargo test --release -p hyperdb-bootstrap
 	cargo test --release --manifest-path hyperdb-compile-check/Cargo.toml
 
 # Run tests (release) - API only (no MCP/Node)

@@ -6,9 +6,9 @@ name: rhel-compatibility
 # what makes CI, rather than a developer laptop, the authoritative gate for the
 # x86_64-specific linker configuration stripped below.
 #
-# Security note: this workflow interpolates no event data. The only variable is
-# PROTOC_VERSION, a static literal passed via env:, plus GitHub's own
-# GITHUB_WORKSPACE path. No untrusted input reaches any run: block.
+# Security note: this workflow interpolates no event data and installs no
+# unverified upstream binaries. Only GitHub's own GITHUB_WORKSPACE path reaches
+# any run: block.
 
 on:
   push:
@@ -65,20 +65,12 @@ jobs:
       #                      workspace's own code needs a C or C++ compiler.
       #   git                AVAILABLE -- lets actions/checkout use git rather
       #                      than falling back to a REST tarball
-      #   unzip              AVAILABLE (ubi-9-baseos-rpms), not preinstalled
-      #   protobuf-compiler  *** NOT AVAILABLE *** -- `dnf search protobuf`
-      #                      returns only protobuf-c and python3-protobuf, so
-      #                      there is no protoc binary. Fetched below instead.
       #   mold               *** NOT AVAILABLE *** -- hence the RUSTFLAGS
       #                      override in the build step.
       #
-      # cmake and make are deliberately absent: they were required only by
-      # aws-lc-sys, which is no longer in the dependency graph now that both
-      # reqwest declarations use `rustls-no-provider` and let the workspace's
-      # ring provider apply.
-      #
-      # Note ubi-9-codeready-builder-rpms is already enabled by default, so
-      # enabling it is not an available fallback for the missing protoc.
+      # cmake, make, and protoc are deliberately absent: aws-lc-sys was
+      # replaced by ring, and protobuf bindings are vendored under
+      # hyperdb-api-core/src/client/grpc/generated/.
       - name: Install build prerequisites
         run: |
           dnf install -y rust-toolset fontconfig-devel git gcc gcc-c++
