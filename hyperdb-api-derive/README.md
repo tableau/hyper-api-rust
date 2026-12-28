@@ -1,6 +1,6 @@
 # hyperdb-api-derive
 
-Procedural macros for [`hyperdb-api`](../hyperdb-api/README.md):
+Procedural macros for [`hyperdb-api`](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api/README.md):
 
 - `#[derive(FromRow)]` — maps query result rows to Rust structs at runtime
 - `#[derive(Table)]` — generates `CREATE TABLE` SQL from a struct and (optionally) registers it for compile-time validation
@@ -127,7 +127,7 @@ Any other type produces a compile error with a suggestion to write a manual `imp
 
 ## `query_as!(T, "sql" [, args...])`
 
-Returns a [`hyperdb_api::QueryAs<T>`] builder. Validates the SQL at **build time** when `compile-time` feature is enabled.
+Returns a `hyperdb_api::QueryAs<T>` builder. Validates the SQL at **build time** when `compile-time` feature is enabled.
 
 ```rust
 use hyperdb_api_derive::{query_as, FromRow, Table};

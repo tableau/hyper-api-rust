@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **Breaking:** `ServerVersion`'s `PartialEq` and `Eq` now compare `(major, minor, patch)` only, matching `Ord` and its documentation (ignoring `suffix` and `raw`).
-- **Breaking:** `hyperdb-api` now re-exports `bytes`, `futures_core`, `ChronoConversionError`, `GeographyBinaryFormat`, and `GeographyFormat` from the crate root, and `Error` no longer implements `From<hyperdb_api_core::client::Error>` publicly.
+- **Breaking:** `hyperdb-api` now re-exports `arrow`, `bytes`, `chrono`, `futures_core`, `geo_types`, `ChronoConversionError`, `GeographyBinaryFormat`, and `GeographyFormat` from the crate root (a major bump of any re-exported crate is a `hyperdb-api` major), and `Error` no longer implements `From<hyperdb_api_core::client::Error>` publicly.
 - **Breaking:** `TransportMode::default()` is now `TransportMode::Tcp` (matching `HyperProcess::new`), `RecycleStrategy::SelectOne` is renamed to `RecycleStrategy::Rollback`, `PoolConfig::health_check` and inert `PoolConfig::min_idle` are removed, `GrpcConnectionAsync` is renamed to `AsyncGrpcConnection`, and `SyncPooledConnection` now implements `DerefMut`.
 - **Breaking:** `#[non_exhaustive]` added to `QueryStats`, `PreExecutionStats`, `ExecutionStats`, `RecycleStrategy`, `SyncRecycleStrategy`, `PoolStatus`, `ListenMode` (and its `Grpc` / `Both` variants, with `ListenMode::grpc` / `ListenMode::both` constructors), `TransportMode`, `TransferMode`, `ColumnMapping`, `SetOutcome`, `BatchSetOutcome`, `BatchGuardOutcome`, and `Persistence`.
 - Added `#[must_use]` on `ConnectionBuilder`, `AsyncConnectionBuilder`, `CopyOptions`, `PoolConfig`, `SyncPoolConfig`, `Transaction`, `AsyncTransaction`, `QueryAs`, `QueryScalar`, `Inserter`, `AsyncInserter`, `ArrowInserter`, and `AsyncArrowInserter`.
@@ -21,9 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   appear in this crate's public API, so consumers must move to `arrow` 60 in
   lockstep. No source change was needed on our side. `parquet` (used by
   `hyperdb-mcp`) moved to 60 with it.
-- `hyperdb-api` now re-exports `arrow`, `chrono` and `geo_types` from the crate
-  root, and the README states the policy: a major bump of a re-exported crate
-  is a `hyperdb-api` major.
 - **Breaking:** `PreparedStatement::query` and `AsyncPreparedStatement::query`
   now return a rowset borrowing the *statement* (`Rowset<'stmt>` /
   `AsyncRowset<'stmt>`), not just the connection. Previously a rowset could
@@ -125,9 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     `tls()` the same way.
   - The `Connection::connect*` shortcuts and `Connection::new` stay
     plaintext.
-  - **BREAKING:** `PoolConfig` and `SyncPoolConfig` gain a public `tls` field
-    and a `tls()` builder, applied to every connection the pool opens, so a
-    struct-literal `PoolConfig { .. }` no longer compiles. The async pool now
+  - **TLS on pools:** `PoolConfig` and `SyncPoolConfig` gain a `tls` field and
+    a `tls()` builder, applied to every connection the pool opens (both structs
+    are `#[non_exhaustive]`; see entry above). The async pool now
     opens connections through `AsyncConnectionBuilder`: a malformed port in
     its endpoint is an `Error::Config` instead of silently becoming 7483, and
     an authenticated pool on a Unix-socket or named-pipe endpoint connects

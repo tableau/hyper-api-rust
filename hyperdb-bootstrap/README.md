@@ -63,7 +63,7 @@ hyperdb-bootstrap version
 
 `--version X` on its own inherits the builtin pin's `[wheel_tag]` values and
 carries **no** digests, so the download is unverified and a WARN is logged. The
-four wheel tags are unchanged from `0.0.19484` through `0.0.26479`, so this works
+four wheel tags are unchanged from `0.0.19484` through `0.0.27579`, so this works
 for any realistic ad-hoc pin or benchmark baseline. For a release whose wheel
 tags differ, write a full pin file and pass `--version-file`.
 
@@ -111,7 +111,7 @@ must be on `PATH`; minimal container images often need it installed.
   is what makes this meaningful — it validates the exact pinned bytes rather
   than merely that the CDN serves *something* at that path. It's wired into
   CI (see
-  [`.github/workflows/verify-hyperd-pin.yml`](../.github/workflows/verify-hyperd-pin.yml))
+  [`.github/workflows/verify-hyperd-pin.yml`](https://github.com/tableau/hyper-api-rust/blob/main/.github/workflows/verify-hyperd-pin.yml))
   so yanked or renamed archives fail a PR instead of the next
   contributor's `make download-hyperd`.
 
@@ -145,12 +145,12 @@ The versioned cache directory and `current/VERSION` are keyed on the version alo
 
 ```text
 <dest>/
-├── 0.0.26479/                 # versioned cache
+├── 0.0.27579/                 # versioned cache
 │   ├── hyperd                 # hyperd.exe on Windows
 │   └── ...                    # other files shipped under the wheel's bin/hyper/
 └── current/                   # fresh copy on each successful run
     ├── hyperd
-    └── VERSION                # text: "0.0.26479"
+    └── VERSION                # text: "0.0.27579"
 ```
 
 `current/` is a file copy, not a symlink — this avoids needing admin

@@ -236,7 +236,7 @@ Logs land next to the persistent file when one is supplied (so users find them i
 existing daemon via `~/.hyperdb/daemon.json` (overridable via
 `HYPERDB_STATE_DIR` — see `daemon::state_perms`, which restricts that directory
 and the files in it to the owning user, and which needs the override to name a
-path that can carry those permissions: inside `%USERPROFILE%` on Windows, on a
+path that can carry those permissions: on NTFS on Windows, and on a
 mode-supporting filesystem on Unix), else auto-spawns one as a detached
 background process. The Engine then connects to the daemon's shared engine —
 loopback TCP (`127.0.0.1:<port>`) behind a generated password, authenticated
@@ -302,19 +302,19 @@ is *strictly newer* it sends `STOP`, then waits until the old daemon has
 released the daemon lock (`wait_for_lock_release`, bounded by `STOP_WAIT` = 15 s),
 and only then spawns a fresh daemon. The lock is the right signal because the
 daemon releases it last, after `hyperd` has exited; the health endpoint goes
-quiet within milliseconds, long before `hyperd` is gone, and a successor started
-then would fail its `hyperd` socket pre-flight. If the old daemon still holds the
-lock after `STOP_WAIT`, the takeover gives up and the client runs in local mode.
-Equal/older/unparseable versions reuse the daemon — never a downgrade-kill.
+quiet within milliseconds, long before `hyperd` is gone. If the old daemon
+still holds the lock after `STOP_WAIT`, the takeover gives up and the client
+runs in local mode. Equal/older/unparseable versions reuse the daemon — never a
+downgrade-kill.
 
 On `STOP` the daemon acts at once: `DaemonState::request_shutdown` stores a
 `tokio::sync::Notify` permit that `run_daemon`'s `select!` awaits, so the record
 is removed, the listener joined, `hyperd` dropped and the lock released in that
 order without waiting for the 5 s `hyperd` monitor poll. A daemon started while
-its predecessor is still exiting retries the lock and the `hyperd` socket
-pre-flight within `STARTUP_WAIT` (10 s); `SPAWN_TIMEOUT` (20 s) covers that wait
-plus `hyperd`'s own start. `hyperdb-mcp daemon stop` waits for the same lock and
-reports success only once it is free.
+its predecessor is still exiting retries the lock within `STARTUP_WAIT` (10 s);
+`SPAWN_TIMEOUT` (20 s) covers that wait plus `hyperd`'s own start.
+`hyperdb-mcp daemon stop` waits for the same lock and reports success only once
+it is free.
 
 **Idle shutdown is opt-in.** `DaemonConfig.idle_timeout` is `Option<Duration>`,
 set only when `--idle-timeout` or `HYPERDB_DAEMON_IDLE_TIMEOUT` is provided

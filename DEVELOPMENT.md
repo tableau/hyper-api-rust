@@ -49,9 +49,11 @@ Companion crates (optional, add only when needed):
 | Crate | Purpose |
 |-------|---------|
 | **`sea-query-hyperdb`** | HyperDB dialect backend for [sea-query](https://crates.io/crates/sea-query) |
+| **`hyperdb-api-derive`** | Procedural macros (`FromRow`, `Table`, `query_as!`, `query_scalar!`) |
+| **`hyperdb-compile-check`** | Internal compile-time SQL validation crate used by `hyperdb-api-derive` |
 | **`hyperdb-api-salesforce`** | Salesforce Data Cloud OAuth authentication |
 | **`hyperdb-mcp`** | MCP server CLI for LLM-driven SQL analytics on `.hyper` files |
-| **`hyperdb-bootstrap`** | Downloads the `hyperd` executable from Tableau release packages |
+| **`hyperdb-bootstrap`** | Downloads the `hyperd` executable from PyPI `tableauhyperapi` wheels |
 | **`hyperdb-api-node`** | Node.js/TypeScript bindings (napi-rs, published to npm) |
 
 ### Crate Dependency Graph
@@ -91,7 +93,7 @@ graph LR
 
 The `hyperdb-api` crate has **zero feature flags** — all capabilities (TLS, pooling, geography,
 transactions, chrono) are always enabled. This simplifies dependency management and matches
-the C++/Python/Java APIs. Domain-specific functionality lives in companion crates instead. This may change before 1.0.0 if it's found that certain feature flags can greatly reduce the number of dependencies for users who don't need them, reduce the overall binary size and build time.
+the C++/Python/Java APIs. Domain-specific functionality lives in companion crates instead.
 
 ---
 
@@ -351,7 +353,8 @@ in companion crates:
    `make`/`build.ps1` — no `HYPERD_PATH` needed). The pinned release is
    baked into [`hyperdb-bootstrap/hyperd-version.toml`](hyperdb-bootstrap/hyperd-version.toml);
    to upgrade, edit that file (version + the four `[wheel_tag]` entries +
-   per-platform sha256s) and bump the crate version. Pass
+   per-platform sha256s, read straight off the PyPI JSON API) and let the
+   `fix(bootstrap):` commit drive the version via release-please. Pass
    `ARGS="--version X"` for an ad-hoc pin.
 
    If you already have a `hyperd` elsewhere, set `HYPERD_PATH` instead:
@@ -399,9 +402,11 @@ in companion crates:
    Bumping the baked-in pin is an edit to
    [`hyperdb-bootstrap/hyperd-version.toml`](hyperdb-bootstrap/hyperd-version.toml)
    (version + the four `[wheel_tag]` entries + per-platform sha256s, all read
-   off the PyPI JSON API) plus a crate version bump. `build.rs` validates the
-   file on every compile, and the `verify-hyperd-pin` CI workflow confirms the
-   URLs resolve and that each pinned digest matches the one PyPI publishes.
+   off the PyPI JSON API) — let the `fix(bootstrap):` commit drive the crate
+   version via release-please (it uses `version.workspace = true`). `build.rs`
+   validates the file on every compile, and the `verify-hyperd-pin` CI workflow
+   confirms the URLs resolve and that each pinned digest matches the one PyPI
+   publishes.
 
 4. **Windows only**: Install Visual Studio Build Tools with "Desktop development with C++"
    workload (provides the MSVC linker, not for C++ compilation).
@@ -598,7 +603,6 @@ cargo kani -p hyperdb-api-core --harness bool_roundtrip
 
 # Run all harnesses for a crate
 cargo kani -p hyperdb-api-core
-cargo kani -p hyperdb-api-core
 cargo kani -p hyperdb-api
 ```
 
@@ -674,14 +678,10 @@ cargo run -p hyperdb-api --release --example benchmark 100000000 # 100M rows
 **gRPC benchmarks:**
 
 ```bash
-# Quick sanity check (1M rows)
-cargo test --release --test grpc_benchmark_tests benchmark_quick -- --nocapture
-
-# Full scale comparison (100K to 100M rows)
-cargo test --release --test grpc_benchmark_tests benchmark_all_modes_all_scales -- --nocapture --test-threads=1
-
-# Complex workload (100M rows x 12 columns, ~1.5 GB)
-cargo test --release --test grpc_benchmark_tests benchmark_100m_complex -- --nocapture --test-threads=1
+# Runs all three gRPC benchmarks sequentially: benchmark_quick (1M rows),
+# benchmark_all_modes_all_scales (100K to 100M rows), and benchmark_100m_complex
+# (100M rows x 12 columns, ~1.5 GB).
+cargo run --release -p hyperdb-api --example grpc_benchmark_tests
 ```
 
 ### Performance Comparison: Rust vs C++

@@ -8,76 +8,12 @@ Each section follows a loose template: Motivation → Architecture sketch → Es
 
 ---
 
-## Cross-database tools
+## Remote attachments (`kind="tcp"` / `kind="grpc"`)
 
-First-class tools for attaching additional `.hyper` databases and
-landing query results into tables. The registry lives on
-`HyperMcpServer` and is replayed against a fresh `Engine` whenever
-`with_engine` recovers from a ConnectionLost error, so attachments
-survive hyperd crashes transparently.
-
-- `attach_database(alias, kind, path, writable?)` — attach a `.hyper`
-  file under a chosen alias. `kind="local_file"` is the only kind
-  supported today; `"tcp"` (remote hyperd) and `"grpc"` (Data 360)
-  are planned. `writable` defaults to `false`; the server's
-  `--read-only` flag always wins. The alias `"local"` is reserved for
-  the primary workspace.
-- `detach_database(alias)` — drops the alias from the registry and
-  from the current connection. No-op when the alias is unknown.
-- `list_attached_databases()` — enumerates every live attachment
-  with its kind, source, writable flag, attach time, and
-  (best-effort) a count of visible `public`-schema tables.
-- `copy_query(sql, target_table, mode, target_database?, temp_attach?)`
-  — runs a read-only SELECT and lands the rows into a target.
-  `mode` is explicit: `"create"` errors if the target exists,
-  `"append"` errors if it doesn't, `"replace"` drops and recreates.
-  `target_database` defaults to the primary workspace; any other
-  alias must be attached with `writable: true`. `temp_attach` is
-  detached automatically even if the query fails.
-
-Example — JOIN across a scratch `.hyper` file and the primary
-workspace, then land the result:
-
-```text
-attach_database(alias="src", kind="local_file", path="/tmp/scratch.hyper")
-copy_query(
-  sql="SELECT s.id, s.name, p.amount FROM src.public.customers s JOIN orders p ON s.id = p.customer_id",
-  target_table="enriched_orders",
-  mode="create"
-)
-detach_database(alias="src")
-```
-
-`_table_catalog` is stamped with `load_tool = "copy_query"` and the
-serialized request when the destination is the primary workspace;
-attached destinations aren't tracked (their catalog isn't ours).
-
-Rough edges for now: `describe` and the `hyper://tables` resource
-still only enumerate tables in the primary workspace, not attached
-databases. Use `SELECT * FROM {alias}.pg_catalog.pg_tables WHERE
-schemaname = 'public'` as an interim workaround.
-
----
-
-## Raw fallbacks for cross-workspace data movement
-
-When the four tools above don't cover the use case (other MCP server
-owns the file you want to read, remote host, non-Hyper consumer),
-keep these workarounds in mind:
-
-1. **`.hyper` → `.hyper` export then load.** Single-table transfer.
-   Fastest because `.hyper` is Hyper's native format.
-
-   ```text
-   # in HyperDB (sandbox)
-   export(table="scratch_data", path="/tmp/scratch.hyper", format="hyper")
-   # then in HyperDB-persistent
-   load_file(table="scratch_data", path="/tmp/scratch.hyper")
-   ```
-
-2. **CSV / Parquet / Arrow IPC roundtrip.** Universal fallback —
-   works between any two workspaces and between HyperDB and
-   non-Hyper consumers. Pays the serialization cost both ways.
+`attach_database`, `detach_database`, `list_attached_databases`, `copy_query`,
+and `describe`'s `database` parameter have already shipped for
+`kind="local_file"`. Remaining future work is extending `attach_database` to
+`"tcp"` (remote `hyperd`) and `"grpc"` (Data 360) sources.
 
 ---
 

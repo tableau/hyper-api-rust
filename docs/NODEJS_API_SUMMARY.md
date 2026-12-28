@@ -56,7 +56,7 @@ graph TB
     class hyperd server
 ```
 
-**Cross-platform** prebuilt binaries: macOS (ARM + x64), Linux (glibc + musl + ARM64), Windows.
+**Cross-platform** prebuilt binaries: macOS (ARM64), Linux (x64 & ARM64, glibc), Windows (x64). Intel macOS and Linux musl are built from source.
 
 ---
 
@@ -152,7 +152,7 @@ Benchmarks on Apple M3 Max, Node.js v24, release build, 1M rows (24 bytes/row).
 | **Row query (eager)** | 1.0M | `executeQuery`, all rows in memory |
 | **Row query (stream)** | 836K | `executeQueryStream`, chunk iteration |
 | **Aggregation** | 195M | Server-side `GROUP BY`, 10 result rows |
-| **Insert (COPY)** | 1.4M | `Inserter.addRows()`, 50K-row batches |
+| **Insert (COPY)** | 1.4M | `RowInserter.addRows()`, 50K-row batches |
 
 ---
 
