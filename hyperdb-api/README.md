@@ -6,7 +6,7 @@ Hyper database files (`.hyper`) without any C library dependencies.
 - Single-connection throughput on a 100M row benchmark: 68.9M rows/sec inserts
   with the async `AsyncArrowInserter`, 25.0M rows/sec with the sync `Inserter`,
   31.1M rows/sec full-scan queries (see
-  [docs/BENCHMARK_GUIDE.md](../docs/BENCHMARK_GUIDE.md))
+  [docs/BENCHMARK_GUIDE.md](https://github.com/tableau/hyper-api-rust/blob/main/docs/BENCHMARK_GUIDE.md))
 - Streaming by default — constant memory for billion-row results
 - Both sync (`Connection`) and async (`AsyncConnection`) APIs
 - Built-in string-native key-value store (`KvStore` / `AsyncKvStore`)
@@ -23,15 +23,20 @@ hyperdb-api = "1.0"
 
 ### Semver and re-exported crates
 
-`arrow`, `chrono` and `geo_types` types appear in this crate's public API
-(`ArrowInserter`, `ArrowRowset`, `Timestamp` conversions, `Geography`), so
-`hyperdb-api` re-exports all three crates from its root. Use
-`hyperdb_api::arrow` (and friends), or depend on exactly the same major
-yourself: two majors in one binary give two incompatible `RecordBatch` types.
+`arrow`, `bytes`, `chrono`, `futures_core`, and `geo_types` types appear in
+this crate's public API (`ArrowInserter`, `ArrowRowset`, `Timestamp`
+conversions, `Geography`, streaming APIs), so `hyperdb-api` re-exports all five
+crates from its root. Use `hyperdb_api::arrow` (and friends), or depend on
+exactly the same major yourself: two majors in one binary give two incompatible
+`RecordBatch` types.
 
 A **major** version bump of any re-exported crate is a **major** version bump
-of `hyperdb-api`. This release builds against `arrow` 60, `chrono` 0.4 and
-`geo-types` 0.7.
+of `hyperdb-api`. This release builds against `arrow` 60, `bytes` 1,
+`chrono` 0.4, `futures-core` 0.3, and `geo-types` 0.7.
+
+> **Note on `chrono` (`RUSTSEC-2026-0543`):** `chrono` 0.4 carries an
+> informational unmaintained advisory. `arrow` 60 depends on `chrono` 0.4
+> unconditionally, so `hyperdb-api` keeps it re-exported for `1.x`.
 
 ## Runtime Requirements
 
@@ -259,7 +264,7 @@ and `query_scalar!` macros validate your SQL against registered
 `#[derive(Table)]` structs **at build time** — typos, unknown columns, and
 struct/SQL mismatches become compile errors (with red squigglies in VS Code)
 instead of runtime failures. It's entirely opt-in and off by default. See
-[hyperdb-api-derive/README.md](../hyperdb-api-derive/README.md) for setup.
+[hyperdb-api-derive/README.md](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api-derive/README.md) for setup.
 
 ### Streaming Results
 
@@ -311,7 +316,7 @@ The async form yields an `impl Stream`; driving it needs the `StreamExt` /
 crate (`hyperdb-api` itself only depends on `futures-core` for the `Stream`
 type).
 
-See [docs/ROW_MAPPING.md](../docs/ROW_MAPPING.md) for all five row-mapping forms,
+See [docs/ROW_MAPPING.md](https://github.com/tableau/hyper-api-rust/blob/main/docs/ROW_MAPPING.md) for all five row-mapping forms,
 from positional `row.get(0)` to streaming `stream_as`.
 
 ## Bulk Data Insertion
@@ -321,7 +326,7 @@ from positional `row.get(0)` to streaming `stream_as`.
 The high-performance `Inserter` uses HyperBinary COPY protocol for roughly 25M
 rows/sec on a single connection. For the fastest insert path, use the async
 `AsyncArrowInserter` instead — see
-[docs/BENCHMARK_GUIDE.md](../docs/BENCHMARK_GUIDE.md).
+[docs/BENCHMARK_GUIDE.md](https://github.com/tableau/hyper-api-rust/blob/main/docs/BENCHMARK_GUIDE.md).
 
 ```rust
 let mut inserter = Inserter::new(&conn, &table_def)?;
@@ -431,7 +436,7 @@ txn.execute_command("INSERT INTO users VALUES (2, 'Bob')")?;
 txn.commit()?;  // both inserts are committed; drop without commit() auto-rolls-back
 ```
 
-See [docs/TRANSACTIONS.md](../docs/TRANSACTIONS.md) for full details.
+See [docs/TRANSACTIONS.md](https://github.com/tableau/hyper-api-rust/blob/main/docs/TRANSACTIONS.md) for full details.
 
 ## Key-Value Store
 
@@ -557,6 +562,13 @@ RUST_LOG=hyperdb_api=debug cargo run
 | `threaded_inserter` | Multi-threaded bulk insert | `cargo run -p hyperdb-api --example threaded_inserter` |
 | `grpc_query` | gRPC transport + Arrow IPC | `cargo run -p hyperdb-api --example grpc_query` |
 | `connection_pool` | Async connection pooling | `cargo run -p hyperdb-api --example connection_pool` |
+| `delete_data_in_existing_hyper_file` | Delete rows from an existing `.hyper` file | `cargo run -p hyperdb-api --example delete_data_in_existing_hyper_file` |
+| `update_data_in_existing_hyper_file` | Update rows in an existing `.hyper` file | `cargo run -p hyperdb-api --example update_data_in_existing_hyper_file` |
+| `prepared_statements` | Parameterized prepared statements | `cargo run -p hyperdb-api --example prepared_statements` |
+| `row_mapping_forms` | All five row-mapping forms | `cargo run -p hyperdb-api --example row_mapping_forms` |
+| `compile_time_validation` | Opt-in compile-time SQL validation | `cargo run -p hyperdb-api --example compile_time_validation` |
+| `async_parity_smoke` | Async API parity smoke test | `cargo run -p hyperdb-api --example async_parity_smoke` |
+| `ipc_mcp_workload` | TCP vs IPC MCP workload probe | `cargo run -p hyperdb-api --example ipc_mcp_workload` |
 | `transactions` | RAII guards, multi-table rollback, DDL, reconnect semantics | `cargo run -p hyperdb-api --example transactions` |
 
 Run all examples:
@@ -609,7 +621,7 @@ and Refresh Token flows.
 hyperdb-api-salesforce = "1.0"
 ```
 
-See [hyperdb-api-salesforce/README.md](../hyperdb-api-salesforce/README.md) for setup instructions.
+See [hyperdb-api-salesforce/README.md](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api-salesforce/README.md) for setup instructions.
 
 ## Acknowledgments
 

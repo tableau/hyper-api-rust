@@ -5,12 +5,6 @@ All notable changes to the `hyperdb-api-node` package will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.1.3](https://github.com/tableau/hyper-api-rust/compare/v0.1.2...v0.1.3) (2026-05-18)
-
-### Bug Fixes
-
-* v0.1.2 release — bump versions and add safety net ([#17](https://github.com/tableau/hyper-api-rust/issues/17)) ([bae4536](https://github.com/tableau/hyper-api-rust/commit/bae453600ce94ddc318ccb1cfe89be8fa32eef85))
-
 ## [Unreleased]
 
 ### Added
@@ -115,6 +109,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   text or `getFloat64` for a lossy value). The columnar fast path
   (`executeQueryColumnar`) surfaces numerics as correct `f64` values instead of
   garbage. Relates to [#84](https://github.com/tableau/hyper-api-rust/issues/84).
+
+## [0.1.3](https://github.com/tableau/hyper-api-rust/compare/v0.1.2...v0.1.3) (2026-05-18)
+
+### Bug Fixes
+
+* v0.1.2 release — bump versions and add safety net ([#17](https://github.com/tableau/hyper-api-rust/issues/17)) ([bae4536](https://github.com/tableau/hyper-api-rust/commit/bae453600ce94ddc318ccb1cfe89be8fa32eef85))
 
 ## [0.1.1] - 2026-05-13
 

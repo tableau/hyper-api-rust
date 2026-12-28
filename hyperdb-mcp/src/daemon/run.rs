@@ -30,6 +30,7 @@ use super::control::HealthEndpoint;
 use super::discovery::{self, DaemonInfo};
 use super::engine_auth::EngineAuth;
 use super::health::{DaemonState, HealthListener};
+use super::liveness::{self, LivenessTracker, ProbeConfig};
 use super::lock::DaemonLock;
 
 /// How long startup keeps retrying for the daemon lock. A predecessor that was
@@ -382,8 +383,27 @@ async fn hyperd_monitor(
     state_dir: &Path,
     engine_auth: &EngineAuth,
 ) {
+    let probe_config = ProbeConfig::from_env();
+    let mut liveness = LivenessTracker::new(probe_config.failures);
+    let mut last_probe: Option<Instant> = None;
+    // The tick also drives the exit check, so it never slows below the default;
+    // a probe interval shorter than that speeds the whole monitor up.
+    let tick = probe_config
+        .interval
+        .map_or(HYPERD_POLL_INTERVAL, |i| i.min(HYPERD_POLL_INTERVAL));
+    if let Some(interval) = probe_config.interval {
+        info!(
+            interval_secs = interval.as_secs(),
+            idle_interval_secs = probe_config.idle_interval.max(interval).as_secs(),
+            active_window_secs = probe_config.active_window.as_secs(),
+            failures = probe_config.failures,
+            "hyperd liveness probing enabled"
+        );
+    } else {
+        info!("hyperd liveness probing disabled");
+    }
     loop {
-        tokio::time::sleep(HYPERD_POLL_INTERVAL).await;
+        tokio::time::sleep(tick).await;
         if state.should_shutdown() {
             return;
         }
@@ -391,7 +411,7 @@ async fn hyperd_monitor(
         // Check liveness and consume the restart-request flag *atomically* with
         // the decision: we only swap-to-false when we're actually committing to
         // act, so a flag set after this point survives to the next tick.
-        let needs_restart = {
+        let mut needs_restart = {
             let mut guard = hyper_state.lock().expect("HyperState mutex poisoned");
             let process_dead = guard.hyper.as_mut().is_none_or(HyperProcess::has_exited);
             // Only consume the flag when we're going to restart anyway, OR
@@ -406,9 +426,56 @@ async fn hyperd_monitor(
             }
         };
 
+        // A process that is running but no longer serving trips neither of the
+        // checks above (a stopped or deadlocked `hyperd` is alive, and its
+        // clients block rather than error, so none reports it). Probe it. Killing
+        // the unresponsive process also closes the socket a blocked client is
+        // waiting on, which turns that client's hang into a `ConnectionLost` and
+        // lets it reconnect to the replacement.
+        //
+        // How often depends on whether a client has been around: the active
+        // interval while one has (or while a silent probe is being confirmed),
+        // the idle interval otherwise, since every probe is a connection that
+        // `hyperd` writes about a dozen log lines for.
+        let probe_due = probe_config.probe_due(
+            state.idle_duration(),
+            last_probe.map(|at| at.elapsed()),
+            liveness.failures() > 0,
+        );
+        if !needs_restart && probe_due {
+            last_probe = Some(Instant::now());
+            let endpoint = info_arc
+                .lock()
+                .expect("DaemonInfo mutex poisoned")
+                .hyperd_endpoint
+                .clone();
+            let probe = tokio::task::spawn_blocking(move || {
+                liveness::probe_engine(&endpoint, liveness::PROBE_TIMEOUT)
+            })
+            .await
+            .unwrap_or_else(|e| liveness::Probe::Inconclusive(format!("probe task failed: {e}")));
+            if let liveness::Probe::Unresponsive(reason) = &probe {
+                warn!(
+                    %reason,
+                    consecutive_failures = liveness.failures() + 1,
+                    limit = probe_config.failures,
+                    "hyperd did not answer a liveness probe"
+                );
+            }
+            if liveness.record(&probe) {
+                error!(
+                    probes = probe_config.failures,
+                    "hyperd is running but unresponsive; restarting it"
+                );
+                needs_restart = true;
+            }
+        }
+
         if !needs_restart {
             continue;
         }
+        // Whatever happens next replaces the engine the count was about.
+        liveness.reset();
 
         match try_restart_hyperd(
             &hyper_state,

@@ -51,9 +51,7 @@ tempfile = "3.20"
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
 tonic = { version = "0.14", features = ["tls-ring", "tls-webpki-roots"] }
-tonic-build = "0.14"
 tonic-prost = "0.14"
-tonic-prost-build = "0.14"
 tracing = "0.1"
 webpki-roots = "1.0"
 zeroize = "1.8"

@@ -115,9 +115,13 @@ All token operations are serialized to prevent concurrent refresh races.
 
 ---
 
-## Usage with AuthenticatedGrpcClient
+## Usage with `AuthenticatedGrpcClient`
 
-Enable the `salesforce-auth` feature on `hyperdb-api-core::client`:
+`hyperdb-api-salesforce` is a standalone OAuth/JWT token provider crate.
+Within this repository, `hyperdb-api-core` is an **internal** crate (not a
+stable public API — see
+[`hyperdb-api-core/README.md`](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api-core/README.md));
+it can opt into `salesforce-auth` to use `AuthenticatedGrpcClient`:
 
 ```toml
 [dependencies]

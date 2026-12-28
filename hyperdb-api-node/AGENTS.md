@@ -127,7 +127,7 @@ Uses napi-rs platform packages for cross-platform prebuilt binaries:
 | Linux arm64 (glibc) | `hyperdb-api-node-linux-arm64-gnu` |
 | Windows x64 | `hyperdb-api-node-win32-x64-msvc` |
 
-Only these three platforms are published; macOS x64 (Intel), Linux x64 (musl) and Linux ARM64 have no prebuilt package.
+Only these four platforms are published; macOS x64 (Intel) and Linux (musl) have no prebuilt package.
 
 On every PR and push, `ci.yml` builds the Linux debug addon and runs `npm test`, the smoke and TLS tests (the `hyperdb-api-node (build + smoke)` job). The per-platform release builds run in `npm-build-publish.yml`, which the hand-created GitHub Release triggers; release-please only prepares the version bump and changelog in the release PR.
 

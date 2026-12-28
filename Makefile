@@ -1,4 +1,4 @@
-.PHONY: clean clean-test-files clean-doc build build-api build-release build-api-release test test-api test-release test-api-release doc examples download-hyperd verify-hyperd-pin npm-pack check-rhel help
+.PHONY: clean clean-test-files clean-doc build build-api build-release build-api-release test test-api test-release test-api-release doc examples download-hyperd verify-hyperd-pin check-hyperd-version npm-pack check-rhel help
 
 # Environment variables for runtime
 # HYPERD_PATH points to the Hyper server executable.
@@ -29,6 +29,29 @@ ifdef NEED_AUTO_DOWNLOAD
 build build-api build-release build-api-release test test-api test-release test-api-release examples doc: download-hyperd
 endif
 
+# Warn (never fail) when the hyperd in use is not the release pinned in
+# hyperdb-bootstrap/hyperd-version.toml. A stale .hyperd/current survives a
+# `git pull` that bumps the pin, and an exported HYPERD_PATH wins over it, so
+# the suite would otherwise run quietly against the wrong engine. A deliberate
+# A/B run against another engine can silence this: HYPERD_SKIP_VERSION_CHECK=1.
+check-hyperd-version:
+	@if [ -z "$$HYPERD_SKIP_VERSION_CHECK" ]; then \
+		exe="$(HYPERD_PATH)"; [ -d "$$exe" ] && exe="$$exe/hyperd"; \
+		pinned=$$(sed -n 's/^version *= *"\(.*\)"/\1/p' hyperdb-bootstrap/hyperd-version.toml | head -1); \
+		if [ -x "$$exe" ] && [ -n "$$pinned" ]; then \
+			actual=$$("$$exe" --version 2>/dev/null | head -1); \
+			case "$$actual" in *".$$pinned."*) ;; *) \
+				echo "warning: $$exe reports '$$actual' but the pinned hyperd is $$pinned." >&2; \
+				echo "         Run 'make download-hyperd ARGS=--force', or set HYPERD_SKIP_VERSION_CHECK=1 for a deliberate A/B run." >&2;; \
+			esac; \
+		fi; \
+	fi
+
+build build-api build-release build-api-release test test-api test-release test-api-release examples doc: check-hyperd-version
+ifdef NEED_AUTO_DOWNLOAD
+check-hyperd-version: download-hyperd
+endif
+
 # Show help
 help:
 	@echo "Rust Hyper API Makefile"
@@ -46,6 +69,7 @@ help:
 	@echo "  doc            - Generate documentation (only Hyper API crates)"
 	@echo "  npm-pack       - Build npm packages locally (.tgz files for sharing)"
 	@echo "  download-hyperd- Download hyperd into .hyperd/ (pass flags via ARGS=...)"
+	@echo "  check-hyperd-version - Warn if the hyperd in use is not the pinned release (runs automatically)"
 	@echo "  verify-hyperd-pin - HEAD each platform URL for the pinned release (network, for CI)"
 	@echo "  check-rhel     - Build in a UBI9 container with RHEL rust-toolset, no rustup"
 	@echo "  clean          - Remove build artifacts and test files"
@@ -127,7 +151,9 @@ test-release:
 	@echo "Environment:"
 	@echo "  HYPERD_PATH=$(HYPERD_PATH)"
 	@echo ""
-	cargo test --release -p hyperdb-api-core -p hyperdb-api -p hyperdb-mcp
+	cargo test --release --workspace --exclude hyperdb-api-node --exclude hyperdb-bootstrap
+	cargo test --release -p hyperdb-bootstrap
+	cargo test --release --manifest-path hyperdb-compile-check/Cargo.toml
 
 # Run tests (release) - API only (no MCP/Node)
 test-api-release:
@@ -177,7 +203,6 @@ verify-hyperd-pin:
 # and ignores it, which the rustup assertion below makes explicit.
 CONTAINER_ENGINE ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
 RHEL_IMAGE       ?= registry.access.redhat.com/ubi9/ubi:latest
-PROTOC_VERSION   ?= 35.1
 RHEL_PLATFORM    ?=
 
 check-rhel:
@@ -189,22 +214,19 @@ check-rhel:
 	$(CONTAINER_ENGINE) run --rm -t \
 		$(if $(RHEL_PLATFORM),--platform $(RHEL_PLATFORM),) \
 		-v "$(CURDIR)":/src:ro \
-		-e PROTOC_VERSION=$(PROTOC_VERSION) \
 		-e CARGO_TARGET_DIR=/tmp/rhel-target \
 		-e RUSTFLAGS= \
 		$(RHEL_IMAGE) \
 		bash -euo pipefail -c '\
-			dnf install -y -q rust-toolset fontconfig-devel unzip gcc gcc-c++; \
+			dnf install -y -q rust-toolset fontconfig-devel git gcc gcc-c++; \
 			arch=$$(uname -m); \
 			case "$$arch" in \
-				x86_64)  pa=linux-x86_64;   triple=X86_64_UNKNOWN_LINUX_GNU ;; \
-				aarch64) pa=linux-aarch_64; triple=AARCH64_UNKNOWN_LINUX_GNU ;; \
+				x86_64)  triple=X86_64_UNKNOWN_LINUX_GNU ;; \
+				aarch64) triple=AARCH64_UNKNOWN_LINUX_GNU ;; \
 				*) echo "unsupported arch $$arch" >&2; exit 1 ;; \
 			esac; \
-			curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v$$PROTOC_VERSION/protoc-$$PROTOC_VERSION-$$pa.zip"; \
-			unzip -q "protoc-$$PROTOC_VERSION-$$pa.zip" -d /usr/local; \
 			command -v rustup >/dev/null 2>&1 && { echo "rustup unexpectedly present" >&2; exit 1; } || true; \
-			rustc --version; cargo --version; protoc --version; \
+			rustc --version; cargo --version; \
 			export CARGO_TARGET_$${triple}_LINKER=cc; \
 			cd /src && cargo check --workspace --locked --all-targets'
 
@@ -234,3 +256,4 @@ doc: clean-doc
 		-p hyperdb-bootstrap \
 		-p hyperdb-mcp \
 		-p sea-query-hyperdb
+	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --manifest-path hyperdb-compile-check/Cargo.toml

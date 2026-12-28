@@ -236,7 +236,7 @@ Logs land next to the persistent file when one is supplied (so users find them i
 existing daemon via `~/.hyperdb/daemon.json` (overridable via
 `HYPERDB_STATE_DIR` — see `daemon::state_perms`, which restricts that directory
 and the files in it to the owning user, and which needs the override to name a
-path that can carry those permissions: inside `%USERPROFILE%` on Windows, on a
+path that can carry those permissions: on NTFS on Windows, and on a
 mode-supporting filesystem on Unix), else auto-spawns one as a detached
 background process. The Engine then connects to the daemon's shared engine —
 loopback TCP (`127.0.0.1:<port>`) behind a generated password, authenticated
@@ -302,19 +302,19 @@ is *strictly newer* it sends `STOP`, then waits until the old daemon has
 released the daemon lock (`wait_for_lock_release`, bounded by `STOP_WAIT` = 15 s),
 and only then spawns a fresh daemon. The lock is the right signal because the
 daemon releases it last, after `hyperd` has exited; the health endpoint goes
-quiet within milliseconds, long before `hyperd` is gone, and a successor started
-then would fail its `hyperd` socket pre-flight. If the old daemon still holds the
-lock after `STOP_WAIT`, the takeover gives up and the client runs in local mode.
-Equal/older/unparseable versions reuse the daemon — never a downgrade-kill.
+quiet within milliseconds, long before `hyperd` is gone. If the old daemon
+still holds the lock after `STOP_WAIT`, the takeover gives up and the client
+runs in local mode. Equal/older/unparseable versions reuse the daemon — never a
+downgrade-kill.
 
 On `STOP` the daemon acts at once: `DaemonState::request_shutdown` stores a
 `tokio::sync::Notify` permit that `run_daemon`'s `select!` awaits, so the record
 is removed, the listener joined, `hyperd` dropped and the lock released in that
 order without waiting for the 5 s `hyperd` monitor poll. A daemon started while
-its predecessor is still exiting retries the lock and the `hyperd` socket
-pre-flight within `STARTUP_WAIT` (10 s); `SPAWN_TIMEOUT` (20 s) covers that wait
-plus `hyperd`'s own start. `hyperdb-mcp daemon stop` waits for the same lock and
-reports success only once it is free.
+its predecessor is still exiting retries the lock within `STARTUP_WAIT` (10 s);
+`SPAWN_TIMEOUT` (20 s) covers that wait plus `hyperd`'s own start.
+`hyperdb-mcp daemon stop` waits for the same lock and reports success only once
+it is free.
 
 **Idle shutdown is opt-in.** `DaemonConfig.idle_timeout` is `Option<Duration>`,
 set only when `--idle-timeout` or `HYPERDB_DAEMON_IDLE_TIMEOUT` is provided
@@ -340,6 +340,26 @@ After a successful restart, the monitor drains the restart-request flag once mor
 
 When the rate limit is exceeded, the monitor returns; the main task observes that the `tokio::select!` branch completed, requests shutdown, and `hyperd_state` is dropped via Arc refcount as `run_daemon` returns.
 
+#### Liveness probe
+
+Neither trigger above fires for a `hyperd` that is alive but not serving (stopped, or wedged in a deadlock): `try_wait()` returns `None`, and a client blocks on the read rather than seeing `ConnectionLost`, so it never reports. The blocked client holds the engine mutex, so every other tool call queues behind it. `daemon/liveness.rs` closes that gap.
+Each probe is a raw TCP connect to the engine endpoint, a PostgreSQL startup packet for an unlisted user, and a wait for the first reply byte. A serving `hyperd` answers at once (an auth request or an error); a wedged one stays silent. A reset or orderly close counts as an answer.
+A run of consecutive silent probes restarts `hyperd` through the same rate-limited `try_restart_hyperd` path. Killing the frozen process closes the blocked client's socket, which turns its hang into a `ConnectionLost`.
+
+The probe checks liveness, never query duration, so long analytics are unaffected. It is tuned by four environment variables, read once when the daemon starts (the daemon inherits them from the client that spawned it, so use `hyperdb-mcp daemon stop` and reconnect to change them):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HYPERDB_DAEMON_PROBE_INTERVAL` | `5` | Seconds between probes while a client is active; `0` turns probing off. Values below 5 also speed up the exit check, which shares the monitor tick. |
+| `HYPERDB_DAEMON_PROBE_FAILURES` | `3` | Consecutive silent probes that trigger a restart (at least 1). |
+| `HYPERDB_DAEMON_PROBE_IDLE_INTERVAL` | `60` | Seconds between probes once no client has sent a heartbeat for the active window; `0` keeps the active cadence. Never faster than the active interval. |
+| `HYPERDB_DAEMON_PROBE_ACTIVE_WINDOW` | `300` | Seconds after the last client heartbeat during which the active cadence applies. A fresh daemon counts as active. |
+
+An unparseable value falls back to its default with a warning. With the defaults a wedged `hyperd` is replaced after about 25 s (three probes, each a 5 s tick plus up to a 3 s timeout) while a client is active.
+
+Every probe leaves about 11 lines (2.5 KB) in `hyperd`'s log, which is capped at two 100 MB files, so a fixed 5 s cadence would write about 43 MB a day and push real diagnostics out within days. The idle cadence cuts that about twelvefold for a daemon nobody is using.
+The daemon sees only the clients' `HEARTBEAT` commands (at most one a minute each, sent after a call completes), so a hang that starts while idle is first probed up to 60 s later and replaced after about 85 s. A probe that goes unanswered puts the monitor back on the active cadence until the next answer, so confirmation is never slowed.
+
 ### Client-side recovery
 
 Existing engine recovery is unchanged: `HyperMcpServer::with_engine` drops the engine on `ConnectionLost` (server.rs around line 1085); the next tool call calls `Engine::new` → `try_daemon_mode` → re-reads `daemon.json` → connects to whatever endpoint is currently published. After a hyperd restart, the discovery file has the new endpoint, so reconnection happens transparently.
@@ -351,21 +371,12 @@ Two new code paths fire `report_hyperd_error_to_daemon` (best-effort, 200ms time
 
 ### Known limitations
 
-- **Hung-but-alive `hyperd`** (TCP listening, but unresponsive to queries) is
-  NOT detected. The monitor's `try_wait()` returns `None` for a hung process;
-  client tool calls hang on the read side without producing a `ConnectionLost`
-  error. Operator recovery is `hyperdb-mcp daemon stop` followed by reconnect.
-  Note the tradeoff introduced by resident-by-default: the idle timeout used to
-  be an implicit backstop that reaped a wedged daemon after 30 min, after which
-  the next client respawned a fresh one. With idle shutdown now opt-in (off by
-  default), a hung-but-alive `hyperd` stays wedged until a client reports an
-  error (fast-path `REPORT_HYPERD_ERROR`, which fires on a client-side
-  `ConnectionLost`) or an operator runs `daemon stop`. This is an accepted
-  tradeoff — keeping `hyperd` warm avoids the cold-start "restarting, please
-  retry" round-trip on every active session, and genuine hyperd hangs are rare.
-  A future enhancement could add a daemon-side liveness probe (a periodic
-  trivial query with a timeout) to close the "all clients idle + hyperd hung"
-  gap without reintroducing cold-start latency.
+- **Local (non-daemon) mode does not detect a hung-but-alive `hyperd`.** Only
+  the daemon probes (see "Liveness probe" above); a session that owns its own
+  `hyperd` has no monitor, so a stopped or wedged engine blocks its tool calls
+  until the process is killed.
+- **The probe tests responsiveness, not health.** A `hyperd` that accepts and
+  answers a startup packet but cannot run queries is not caught.
 - **Watchers** auto-recover from hyperd restarts: when an ingest fails with a connection-lost error, the watcher rebuilds its connection pool against the engine's current endpoint and retries the file once. Persistent failures (the second attempt also fails) fall through to the standard `failed/` move so a single broken file can't keep the watcher pinned in retry loops.
 
 See `src/daemon/{mod,discovery,health,run,spawn}.rs` for the full implementation.

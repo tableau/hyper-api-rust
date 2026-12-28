@@ -58,7 +58,10 @@ $ApiCrates = @("hyperdb-api-core", "hyperdb-api")
 $DocCrates = @(
     "hyperdb-api-core",
     "hyperdb-api",
+    "hyperdb-api-derive",
+    "hyperdb-api-node",
     "hyperdb-api-salesforce",
+    "hyperdb-bootstrap",
     "hyperdb-mcp",
     "sea-query-hyperdb"
 )
@@ -229,8 +232,10 @@ function Run-Tests {
     Write-Host "  HYPERD_PATH=$env:HYPERD_PATH"
     Write-Host ""
 
-    $PackageArgs = $Crates | ForEach-Object { "-p", $_ }
-    Invoke-CargoTest -ProfileArgs @() -PackageArgs $PackageArgs
+    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("--workspace", "--exclude", "hyperdb-api-node", "--exclude", "hyperdb-bootstrap")
+    Invoke-CargoTest -ProfileArgs @() -PackageArgs @("-p", "hyperdb-bootstrap")
+    & cargo test --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Tests passed!" -ForegroundColor Green
 }
 
@@ -249,8 +254,10 @@ function Run-TestsRelease {
     Write-Host "  HYPERD_PATH=$env:HYPERD_PATH"
     Write-Host ""
 
-    $PackageArgs = $Crates | ForEach-Object { "-p", $_ }
-    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs $PackageArgs
+    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs @("--workspace", "--exclude", "hyperdb-api-node", "--exclude", "hyperdb-bootstrap")
+    Invoke-CargoTest -ProfileArgs @("--release") -PackageArgs @("-p", "hyperdb-bootstrap")
+    & cargo test --release --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "Tests passed!" -ForegroundColor Green
 }
 
@@ -305,22 +312,32 @@ function Generate-Doc {
     Write-Host "Generating documentation..." -ForegroundColor Cyan
 
     # Mirror the Makefile's `doc` target exactly: document every public
-    # Hyper crate, and enable `hyperdb-api-core/salesforce-auth` so the docs
-    # for that optional code path are also produced. `--no-deps` keeps
-    # output scoped to this workspace.
-    $DocArgs = @("doc", "--no-deps")
-    foreach ($crate in $DocCrates) {
-        $DocArgs += "-p"
-        $DocArgs += $crate
-        if ($crate -eq "hyperdb-api-core") {
-            $DocArgs += "--features"
-            $DocArgs += "hyperdb-api-core/salesforce-auth"
+    # Hyper crate, enable `hyperdb-api-core/salesforce-auth`, and fail on
+    # rustdoc warnings. `--no-deps` keeps output scoped to this workspace.
+    $PrevRustdocFlags = $env:RUSTDOCFLAGS
+    $env:RUSTDOCFLAGS = "-D warnings"
+    try {
+        $DocArgs = @("doc", "--no-deps")
+        foreach ($crate in $DocCrates) {
+            $DocArgs += "-p"
+            $DocArgs += $crate
+            if ($crate -eq "hyperdb-api-core") {
+                $DocArgs += "--features"
+                $DocArgs += "hyperdb-api-core/salesforce-auth"
+            }
         }
-    }
-    & cargo @DocArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Documentation generation failed!" -ForegroundColor Red
-        exit $LASTEXITCODE
+        & cargo @DocArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Documentation generation failed!" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+        & cargo doc --no-deps --manifest-path (Join-Path $PSScriptRoot "hyperdb-compile-check\Cargo.toml")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Documentation generation failed for hyperdb-compile-check!" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+    } finally {
+        $env:RUSTDOCFLAGS = $PrevRustdocFlags
     }
     Write-Host "Documentation generated successfully!" -ForegroundColor Green
     Write-Host "Opening documentation in browser..." -ForegroundColor Cyan
@@ -367,6 +384,25 @@ if ($NeedsHyperd -contains $Command.ToLower() -and -not (Test-Path $env:HYPERD_P
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Auto-download of hyperd failed!" -ForegroundColor Red
         exit $LASTEXITCODE
+    }
+}
+
+# Warn (never fail) when the hyperd in use is not the release pinned in
+# hyperdb-bootstrap\hyperd-version.toml. A stale .hyperd\current survives a
+# `git pull` that bumps the pin, and an exported HYPERD_PATH wins over it.
+# A deliberate A/B run against another engine can silence this by setting
+# HYPERD_SKIP_VERSION_CHECK=1.
+if ($NeedsHyperd -contains $Command.ToLower() -and -not $env:HYPERD_SKIP_VERSION_CHECK) {
+    $HyperdExe = $env:HYPERD_PATH
+    if (Test-Path $HyperdExe -PathType Container) { $HyperdExe = Join-Path $HyperdExe "hyperd.exe" }
+    $PinLine = Select-String -Path (Join-Path $PSScriptRoot "hyperdb-bootstrap\hyperd-version.toml") -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
+    if ((Test-Path $HyperdExe -PathType Leaf) -and $PinLine) {
+        $Pinned = $PinLine.Matches[0].Groups[1].Value
+        $Actual = (& $HyperdExe --version 2>$null | Select-Object -First 1)
+        if ($Actual -notlike "*.$Pinned.*") {
+            Write-Host "warning: $HyperdExe reports '$Actual' but the pinned hyperd is $Pinned." -ForegroundColor Yellow
+            Write-Host "         Run '.\build.ps1 download-hyperd --force', or set HYPERD_SKIP_VERSION_CHECK=1 for a deliberate A/B run." -ForegroundColor Yellow
+        }
     }
 }
 

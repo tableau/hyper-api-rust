@@ -34,15 +34,16 @@ Seven GitHub Actions workflows live under [`.github/workflows/`](../.github/work
 
 Runs on **every PR** and on **every push to `main`**. Jobs:
 
-- `rustfmt` — `cargo fmt --all --check`.
-- `clippy (ubuntu-24.04)` and `clippy (windows-2025)` — `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+- `rustfmt` — `cargo fmt --all --check` and `cargo fmt --manifest-path hyperdb-compile-check/Cargo.toml --check`.
+- `clippy (ubuntu-24.04)` and `clippy (windows-2025)` — `cargo clippy --workspace --all-targets --all-features -- -D warnings`, plus `hyperdb-compile-check`.
 - `msrv (1.88)` — `cargo check` of the workspace and `hyperdb-compile-check` at the MSRV floor.
-- `doc` — `cargo doc --no-deps` with `RUSTDOCFLAGS="-D warnings"` for the eight workspace crates (mirrors `make doc`); `hyperdb-compile-check` sits outside the workspace and is not covered.
-- `test (ubuntu-24.04)`, `test (macos-26)`, `test (windows-2025)` — full workspace test matrix.
-- `hyperdb-api-node (build + smoke)` — builds the native addon and runs a smoke test.
+- `doc` — `cargo doc --no-deps` with `RUSTDOCFLAGS="-D warnings"` for the eight workspace crates and `hyperdb-compile-check` (mirrors `make doc`).
+- `test (ubuntu-24.04)`, `test (ubuntu-24.04-arm)`, `test (macos-26)`, `test (windows-2025)` — full workspace test matrix.
+- `hyperdb-api-node (build + smoke)` and `hyperdb-api-node (build + smoke, linux-arm64)` — builds the native addon and runs smoke/TLS tests (and `hyperdb-mcp/npm/bin.test.js` on x64).
 - `publish dry-run` — `cargo publish --dry-run` for `hyperdb-bootstrap` and `sea-query-hyperdb` only; the other crates depend on sibling versions that exist only after the release wave lands, so their dry-run cannot resolve.
 - `cargo-deny` — license and advisory policy enforcement per [`deny.toml`](../deny.toml).
 - `cargo-audit` — RustSec advisories, `--deny warnings`.
+- `third-party licenses` — verifies generated `THIRD-PARTY-LICENSES.txt` via `cargo-about`.
 - `version consistency` — `version.txt` matches the Cargo workspace version, and the npm `package.json` files carry no in-source `version` field (`npm-build-publish.yml` injects it at publish time).
 
 In-progress PR CI runs are **cancelled** when a new commit is pushed to
@@ -114,7 +115,7 @@ without needing Rust toolchains or manual hyperd setup.
 ```text
 verify-ci       ← checks that CI passed for this commit (gh api check-runs)
    │
-   └─► build-npm (matrix × 3 platforms)
+   └─► build-npm (matrix × 4 platforms)
           build hyperdb-mcp + hyperdb-api-node native binaries
           download hyperd via curl with SHA256 verification
           assemble platform packages (binary + hyperd + LICENSE-HYPERD)

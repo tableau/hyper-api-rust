@@ -471,6 +471,16 @@ mixed workloads. Opt into `TransportMode::Ipc` only for insert-dominant
 Windows pipelines that don't stream large query results back through the
 same process.
 
+**Re-verified on `hyperd` 0.0.27579 (2026-12-27, different Windows host, five
+interleaved runs).** The async read regression reproduces (`query.full_scan`
+async -71%, async × 4 -57%, `query.filtered` async -40%), and every IPC run is
+slower than every TCP run. The sync figures above do **not** reproduce: sync
+full scan is -9.5% and sync filtered +2.8%, both with overlapping run ranges.
+The HyperBinary insert gains are smaller too (+5% to +14%). Treat the sync rows
+and the insert gains in the table as host-dependent. The `-76%` async figure
+and the recommendation stand. Full per-run data:
+[windows-named-pipe-302-results.md](windows-named-pipe-302-results.md).
+
 #### Node.js bench — 10M rows
 
 *Not yet captured on native Windows. Run via `npm install && npm run build && node __test__/benchmark.mjs 10000000` from `hyperdb-api-node/` and paste the `SUMMARY` block here.*

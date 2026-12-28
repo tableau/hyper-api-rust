@@ -14,7 +14,7 @@ This package provides a native Node.js addon that gives JavaScript and TypeScrip
 - **Connection pooling** — configurable min/max, idle timeout, acquire timeout
 - **Multiple query APIs** — row-oriented, columnar, Arrow IPC, tagged templates
 - **Resource management** — `Symbol.asyncDispose` for `await using` (Node 22+)
-- **Cross-platform** — macOS (Apple Silicon), Linux x64 (glibc), Windows x64
+- **Cross-platform** — macOS (Apple Silicon), Linux x64 (glibc), Linux ARM64 (glibc), Windows x64
 
 ## Class Overview
 
@@ -571,7 +571,7 @@ A full-stack web application (React + Express) for inspecting and generating `.h
 | Document | Description |
 |----------|-------------|
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Building from source, testing, publishing, contributing |
-| [Node.js API Summary](../docs/NODEJS_API_SUMMARY.md) | One-page overview: architecture, query API tiers, Arrow integration |
+| [Node.js API Summary](https://github.com/tableau/hyper-api-rust/blob/main/docs/NODEJS_API_SUMMARY.md) | One-page overview: architecture, query API tiers, Arrow integration |
 | [Hyper Explorer README](examples/hyper-explorer/README.md) | Architecture and API for the web-based database inspector |
 
 ## License

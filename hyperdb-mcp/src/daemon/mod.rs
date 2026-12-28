@@ -41,6 +41,7 @@ pub mod discovery;
 pub mod engine_auth;
 pub mod health;
 mod legacy;
+mod liveness;
 pub mod lock;
 pub mod run;
 pub mod spawn;

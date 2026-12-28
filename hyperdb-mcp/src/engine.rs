@@ -536,7 +536,7 @@ impl Engine {
         // operators find them in a stable location; otherwise next to the
         // ephemeral primary.
         let log_dir = resolve_log_dir(persistent_db_path.as_deref());
-        crate::daemon::state_perms::ensure_owner_only_dir(&log_dir).map_err(|e| {
+        create_log_dir(&log_dir, persistent_db_path.is_some()).map_err(|e| {
             McpError::new(
                 ErrorCode::PermissionDenied,
                 format!("Cannot create log directory {}: {e}", log_dir.display()),
@@ -2223,6 +2223,26 @@ pub fn resolve_log_dir(persistent_db_path: Option<&str>) -> PathBuf {
                 .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf)
         }
         None => std::env::temp_dir().join(format!("hyperdb-mcp-{}", std::process::id())),
+    }
+}
+
+/// Create the log directory returned by [`resolve_log_dir`].
+///
+/// An ephemeral session's directory (`hyperdb-mcp-<pid>` under the temp dir)
+/// is ours alone, so it is created owner-only like the daemon's state
+/// directory. A persistent session's log directory is the *parent of the
+/// user's `.hyper` file* (for example `~/projects`), which belongs to the
+/// user: restricting it would chmod the directory to `0700` and every regular
+/// file in it to `0600`. There it is only created if missing, under the
+/// umask.
+///
+/// # Errors
+/// Returns an error if the directory cannot be created.
+pub fn create_log_dir(log_dir: &std::path::Path, persistent: bool) -> std::io::Result<()> {
+    if persistent {
+        std::fs::create_dir_all(log_dir)
+    } else {
+        crate::daemon::state_perms::ensure_owner_only_dir(log_dir)
     }
 }
 

@@ -66,9 +66,9 @@ jobs:
           REQUIRED_JSON='[
             "rustfmt","clippy (ubuntu-24.04)","clippy (windows-2025)",
             "msrv (1.88)","doc","cargo-audit","cargo-deny",
-            "version consistency","publish dry-run",
-            "test (ubuntu-24.04)","test (macos-26)","test (windows-2025)",
-            "hyperdb-api-node (build + smoke)"
+            "version consistency","publish dry-run","third-party licenses",
+            "test (ubuntu-24.04)","test (ubuntu-24.04-arm)","test (macos-26)","test (windows-2025)",
+            "hyperdb-api-node (build + smoke)","hyperdb-api-node (build + smoke, linux-arm64)"
           ]'
           EXPECTED=$(echo "$REQUIRED_JSON" | jq 'length')
           for i in $(seq 1 "$MAX_ATTEMPTS"); do
@@ -149,15 +149,7 @@ jobs:
 
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y libfontconfig1-dev mold protobuf-compiler
-
-      - name: Install protobuf (macOS)
-        if: runner.os == 'macOS'
-        run: brew install protobuf
-
-      - name: Install protobuf (Windows)
-        if: runner.os == 'Windows'
-        run: choco install protoc -y
+        run: sudo apt-get update -q && sudo apt-get install -y libfontconfig1-dev mold
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
@@ -328,7 +320,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           registry-url: "https://registry.npmjs.org"
 
       - name: Download all platform artifacts

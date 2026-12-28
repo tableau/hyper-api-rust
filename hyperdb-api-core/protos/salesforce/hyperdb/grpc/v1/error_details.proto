@@ -11,7 +11,8 @@
   https://github.com/forcedotcom/datacloud-jdbc/blob/main/jdbc-proto/src/main/proto/error_details.proto
 
   The public version is updated on demand, as we pull in new versions of hyperd
-  via HyperAPI.
+  via HyperAPI. (The JDBC driver relies on the hyperd packaged in Hyper API for
+  testing).
 */
 
 /*

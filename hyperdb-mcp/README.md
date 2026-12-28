@@ -11,7 +11,7 @@
 
 An MCP (Model Context Protocol) server that turns the Hyper columnar database into an instant SQL analytics engine. Data flows in from other MCP plugins or files, lands in Hyper automatically, and becomes queryable with SQL — no setup, no schema files, no database management.
 
-Built on the pure-Rust [`hyperdb-api`](../hyperdb-api/) crate for maximum performance. On a single connection that crate benchmarks at 68.9M rows/sec inserts with the async `AsyncArrowInserter`, 25.0M rows/sec with the sync `Inserter`, and 31.1M rows/sec full-scan queries, with constant memory for billion-row results — see [docs/BENCHMARK_GUIDE.md](../docs/BENCHMARK_GUIDE.md).
+Built on the pure-Rust [`hyperdb-api`](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api/) crate for maximum performance. On a single connection that crate benchmarks at 68.9M rows/sec inserts with the async `AsyncArrowInserter`, 25.0M rows/sec with the sync `Inserter`, and 31.1M rows/sec full-scan queries, with constant memory for billion-row results — see [docs/BENCHMARK_GUIDE.md](https://github.com/tableau/hyper-api-rust/blob/main/docs/BENCHMARK_GUIDE.md).
 
 ---
 
@@ -79,6 +79,17 @@ npm install -g hyperdb-mcp
 
 The npm package bundles both the `hyperdb-mcp` binary and the `hyperd` database server — no additional setup required.
 
+#### Supported npm platforms
+
+| Platform | Package | Prebuilt binary |
+| --- | --- | --- |
+| macOS ARM64 (Apple Silicon) | `hyperdb-mcp-darwin-arm64` | Yes |
+| Linux x64 (glibc) | `hyperdb-mcp-linux-x64-gnu` | Yes |
+| Linux ARM64 (glibc) | `hyperdb-mcp-linux-arm64-gnu` | Yes |
+| Windows x64 | `hyperdb-mcp-win32-x64-msvc` | Yes |
+| macOS x64 (Intel) | — | Build from source |
+| Linux (musl / Alpine) | — | Build from source |
+
 ### Upgrading Node.js with nvm
 
 `nvm` (Node Version Manager) makes it easy to install and switch between Node.js versions.
@@ -116,7 +127,7 @@ The binary is at `target/release/hyperdb-mcp`.
 
 When building from source the `hyperd` executable is **not** bundled, so
 you'll need to provide one. The easiest path is the companion
-[`hyperdb-bootstrap`](../hyperdb-bootstrap/) CLI, which downloads a
+[`hyperdb-bootstrap`](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-bootstrap/) CLI, which downloads a
 matching pinned `hyperd` for your platform:
 
 ```bash
@@ -127,7 +138,7 @@ export HYPERD_PATH="$PWD/.hyperd/current" # or pass via your MCP config
 
 `hyperdb-bootstrap` also has a library API if you'd rather wire the
 download into your own build script — see its
-[README](../hyperdb-bootstrap/README.md). If you already have `hyperd`
+[README](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-bootstrap/README.md). If you already have `hyperd`
 elsewhere (Tableau Hyper API for C++/Python/Java ships one), set
 `HYPERD_PATH` to either the executable or its containing directory.
 When that variable is absent or non-UTF-8, the runtime walks upward from its
@@ -304,9 +315,9 @@ state directory whose ACL lets anyone besides you, `SYSTEM` or Administrators
 in as untrusted and use local mode. If you override the location, keep it on a
 filesystem that can carry those permissions — on Unix one that supports Unix
 modes (a network share or a FAT/exFAT volume takes its modes from mount
-options instead), on Windows NTFS. The daemon warns rather than refusing to start when it cannot tighten
-the directory, but it will not publish `daemon.json` into a file it cannot keep
-readable by you alone.
+options instead), on Windows NTFS. Failing to tighten the state directory is logged and tolerated; the daemon
+refuses to start if the directory then fails the trust check, or if it cannot
+keep `daemon.json` readable by you alone.
 
 For installation and configuration diagnostics that also work before MCP can start, use the native doctor command:
 
@@ -680,11 +691,11 @@ Nine tools cover the surface:
 
 | Tool | Purpose | Parameters |
 |---|---|---|
-| `kv_set` | Write/overwrite a value (upsert) | `store`, `key`, `value`, `database`, `persist` |
+| `kv_set` | Write/overwrite a value (upsert) | `store`, `key`, `value`, `value_path`, `database`, `persist` |
 | `kv_set_many` | Atomically write an `entries` batch, optionally skipping existing keys | `store`, `entries`, `overwrite`, `database`, `persist` |
 | `kv_get` | Read a value by store + key (`value` is null when absent, not an error) | `store`, `key`, `database`, `persist` |
 | `kv_delete` | Remove one key (`{deleted: true/false}`, no error on unknown key) | `store`, `key`, `database`, `persist` |
-| `kv_list` | List all keys in a store, sorted ascending | `store`, `database`, `persist` |
+| `kv_list` | List all keys in a store, sorted ascending (or full `(key, value)` pairs with `values: true`) | `store`, `values`, `database`, `persist` |
 | `kv_list_stores` | List store namespaces that currently hold data | `database`, `persist` |
 | `kv_size` | Count keys in a store | `store`, `database`, `persist` |
 | `kv_pop` | Destructively read-and-remove the lowest-keyed entry (atomic) | `store`, `database`, `persist` |
@@ -1045,7 +1056,7 @@ Both statements run inside a single Hyper transaction — they commit together o
 
 ### Transactions
 
-The Hyper Rust API supports `BEGIN` / `COMMIT` / `ROLLBACK` plus an RAII `Transaction` guard (see [`docs/TRANSACTIONS.md`](../docs/TRANSACTIONS.md)). The MCP `execute` tool surfaces this as the `sql` array shape: pass multiple statements and they run atomically.
+The Hyper Rust API supports `BEGIN` / `COMMIT` / `ROLLBACK` plus an RAII `Transaction` guard (see [`docs/TRANSACTIONS.md`](https://github.com/tableau/hyper-api-rust/blob/main/docs/TRANSACTIONS.md)). The MCP `execute` tool surfaces this as the `sql` array shape: pass multiple statements and they run atomically.
 
 Hyper-specific limits worth remembering when batching:
 
@@ -1091,10 +1102,17 @@ Environment:
                                non-UTF-8, walk upward for .hyperd/current/hyperd (no PATH lookup)
   HYPERDB_PERSISTENT_DB        Override the default persistent-db path
   HYPERDB_STATE_DIR            Override daemon state directory (default ~/.hyperdb/); one
-                               daemon runs per state directory; keep it
-                               under your user profile on Windows and on a filesystem with Unix
-                               modes on Unix, or it cannot be restricted to your account
+                               daemon runs per state directory; keep it on NTFS on Windows
+                               and on a mode-supporting filesystem on Unix so it can be
+                               restricted to your account
   HYPERDB_DAEMON_IDLE_TIMEOUT  Opt into idle shutdown (seconds); default: stay resident
+  HYPERDB_DAEMON_PROBE_INTERVAL  Seconds between daemon liveness probes of hyperd while a client
+                               is active (default 5; 0 disables)
+  HYPERDB_DAEMON_PROBE_FAILURES  Consecutive silent probes that restart hyperd (default 3)
+  HYPERDB_DAEMON_PROBE_IDLE_INTERVAL  Seconds between probes when no client has been active
+                               (default 60; 0 keeps the active cadence)
+  HYPERDB_DAEMON_PROBE_ACTIVE_WINDOW  Seconds after a client's last heartbeat that still count
+                               as active (default 300)
 ```
 
 ---
@@ -1147,7 +1165,7 @@ the executable or its containing directory, or install it under an ancestor's
 
 ## Related Documentation
 
-- **[Main README](../README.md)** — Getting started with the Hyper API
-- **[hyperdb-api](../hyperdb-api/)** — Core Rust API (sync/async connections, inserter, query)
+- **[Main README](https://github.com/tableau/hyper-api-rust/blob/main/README.md)** — Getting started with the Hyper API
+- **[hyperdb-api](https://github.com/tableau/hyper-api-rust/blob/main/hyperdb-api/)** — Core Rust API (sync/async connections, inserter, query)
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** — Internal architecture, design decisions, contributor guide
 - **[ROADMAP.md](ROADMAP.md)** — Forward-looking design sketches for features that aren't built yet
