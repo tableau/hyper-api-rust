@@ -44,9 +44,10 @@ database files (`.hyper`) without any C library dependencies.
   workspace against it — see [Enterprise Compatibility](#enterprise-compatibility)
   for the package list and caveats.
 
-Also required at build time: `protoc` (for the gRPC bindings) and the `hyperd`
-executable, obtained with `make download-hyperd`. See
-[Platform Support](#platform-support) for the full OS and architecture matrix.
+To run tests and examples, download the `hyperd` executable with
+`make download-hyperd`. See [Platform Support](#platform-support) for the full
+OS and architecture matrix. `hyperdb-api` builds with `cargo` and `rustc` alone
+(protobuf bindings are vendored; `protoc` is not required).
 
 ## Key Features
 
@@ -69,17 +70,16 @@ executable, obtained with `make download-hyperd`. See
 
 ### Build from Source
 
-Install Rust via [rustup.rs](https://rustup.rs/), install `protoc` for your
-platform, download the `hyperd` executable with `make download-hyperd`
-(bundled helper — see [hyperdb-bootstrap](hyperdb-bootstrap/README.md)), then
-build:
+Install Rust via [rustup.rs](https://rustup.rs/), download the `hyperd`
+executable with `make download-hyperd` (bundled helper — see
+[hyperdb-bootstrap](hyperdb-bootstrap/README.md)), then build:
 
-| Platform | Install `protoc` | Build |
-|----------|------------------|-------|
-| **macOS** | `brew install protobuf` | `make build` |
-| **Linux** (Debian/Ubuntu) | `sudo apt-get install -y protobuf-compiler build-essential` | `make build` |
-| **Linux** (Fedora/RHEL) | `sudo dnf install protobuf-compiler` | `make build` |
-| **Windows** | `choco install protoc` (also install [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload for the MSVC linker) | `.\build.ps1 build` |
+| Platform | Prerequisites | Build |
+|----------|---------------|-------|
+| **macOS** | None for `hyperdb-api` (Xcode CLT for `hyperdb-mcp` charts) | `make build` |
+| **Linux** (Debian/Ubuntu) | `sudo apt-get install -y libfontconfig1-dev build-essential` (for `hyperdb-mcp` charts) | `make build` |
+| **Linux** (Fedora/RHEL) | `sudo dnf install fontconfig-devel gcc gcc-c++` (for `hyperdb-mcp` charts) | `make build` |
+| **Windows** | [VS Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload (for the MSVC linker) | `.\build.ps1 build` |
 
 ```bash
 # Linux / macOS
@@ -384,15 +384,11 @@ cargo build --release
 
 Notes for system-toolchain builds, all verified against `ubi9/ubi`:
 
-- **`protoc` is required and is *not* packaged for UBI.** `hyperdb-api-core`
-  generates its gRPC bindings at build time via `tonic-prost-build`.
-  `dnf search protobuf` offers only `protobuf-c` and `python3-protobuf`, and
-  `ubi-9-codeready-builder-rpms` is already enabled by default, so install
-  `protoc` from the [upstream release][protoc] and put it on `PATH`.
 - **`gcc`, `gcc-c++` and `fontconfig-devel` are needed for chart rendering
   only.** They come from `hyperdb-mcp`'s `plotters` dependency, whose font
   stack compiles C and C++. Nothing in this workspace's own code requires a
-  C or C++ compiler.
+  C or C++ compiler. `protoc` is no longer required (gRPC bindings are vendored
+  under `hyperdb-api-core/src/client/grpc/generated/`).
 - **`.cargo/config.toml` is a developer convenience, not a build
   requirement.** It selects clang plus the mold linker on
   `x86_64-unknown-linux-gnu` for faster local linking; mold is not packaged for
@@ -411,8 +407,6 @@ Compatibility is enforced by
 `cargo check --workspace --locked --all-targets` in a `ubi9/ubi` container
 using nothing but the distro toolchain. Reproduce it locally with
 `make check-rhel`.
-
-[protoc]: https://github.com/protocolbuffers/protobuf/releases
 
 ## Documentation
 

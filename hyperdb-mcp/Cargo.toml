@@ -9,6 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["database", "hyper", "mcp", "analytics", "arrow"]
 categories = ["database", "command-line-utilities"]
+exclude = ["npm/**", "scripts/**", "ROADMAP.md", "SMOKE_TESTS.md", "DEVELOPMENT.md"]
 
 [lib]
 name = "hyperdb_mcp"
@@ -23,7 +24,7 @@ path = "src/main.rs"
 hyperdb-api = { path = "../hyperdb-api", version = "=1.0.0-rc.7" }
 # x-release-please-end
 rmcp = { version = "3.4", features = ["server", "transport-io"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "signal", "sync", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 semver = "1"
@@ -38,7 +39,7 @@ schemars = "1.2"
 thiserror = { workspace = true }
 chrono = { workspace = true }
 plotters = "0.3"
-base64 = "0.23"
+base64 = { workspace = true }
 notify = "8"
 tokio-util = { version = "0.7", features = ["rt"] }
 tempfile = { workspace = true }

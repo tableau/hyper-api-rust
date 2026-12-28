@@ -335,46 +335,12 @@ in companion crates:
    - Windows: Download from <https://rustup.rs/>
    - Verify: `cargo --version`
 
-2. **Install Protocol Buffers Compiler** (`protoc`):
-
-   The `hyperdb-api-core` crate uses gRPC and requires `protoc` to compile `.proto` files.
-
-   **Linux:**
-
-   ```bash
-   # Ubuntu/Debian
-   sudo apt-get install -y protobuf-compiler
-
-   # Fedora/RHEL
-   sudo dnf install protobuf-compiler
-
-   # Arch Linux
-   sudo pacman -S protobuf
-   ```
-
-   **macOS:**
-
-   ```bash
-   brew install protobuf
-   ```
-
-   **Windows:**
-
-   ```powershell
-   # Option 1: Chocolatey
-   choco install protoc
-
-   # Option 2: Scoop
-   scoop install protobuf
-
-   # Option 3: Manual — download from https://github.com/protocolbuffers/protobuf/releases
-   # Extract and add the bin folder to PATH
-   ```
-
-   Verify: `protoc --version`
-
-3. **Obtain the `hyperd` executable.** The easiest path is the bundled
-   downloader (see [`hyperdb-bootstrap`](hyperdb-bootstrap/README.md)):
+2. **Obtain the `hyperd` executable.** (`protoc` is no longer required;
+   protobuf bindings are vendored under
+   `hyperdb-api-core/src/client/grpc/generated/` — see
+   [`hyperdb-api-core/protos/README.md`](hyperdb-api-core/protos/README.md)
+   to regenerate them.) The easiest path is the bundled downloader (see
+   [`hyperdb-bootstrap`](hyperdb-bootstrap/README.md)):
 
    ```bash
    make download-hyperd            # Linux / macOS
@@ -516,7 +482,7 @@ WSL provides a Linux environment on Windows:
 ```bash
 # Setup
 wsl --install    # PowerShell as Administrator
-sudo apt-get update && sudo apt-get install -y build-essential protobuf-compiler
+sudo apt-get update && sudo apt-get install -y build-essential libfontconfig1-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 

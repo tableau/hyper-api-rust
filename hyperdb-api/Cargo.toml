@@ -144,3 +144,7 @@ path = "benches/kv_benchmark.rs"
 [[example]]
 name = "hyperd_startup_cost"
 path = "benches/hyperd_startup_cost.rs"
+
+[[example]]
+name = "grpc_truncation_probe"
+path = "benches/grpc_truncation_probe.rs"

@@ -151,7 +151,9 @@ test-release:
 	@echo "Environment:"
 	@echo "  HYPERD_PATH=$(HYPERD_PATH)"
 	@echo ""
-	cargo test --release -p hyperdb-api-core -p hyperdb-api -p hyperdb-mcp
+	cargo test --release --workspace --exclude hyperdb-api-node --exclude hyperdb-bootstrap
+	cargo test --release -p hyperdb-bootstrap
+	cargo test --release --manifest-path hyperdb-compile-check/Cargo.toml
 
 # Run tests (release) - API only (no MCP/Node)
 test-api-release:
@@ -201,7 +203,6 @@ verify-hyperd-pin:
 # and ignores it, which the rustup assertion below makes explicit.
 CONTAINER_ENGINE ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
 RHEL_IMAGE       ?= registry.access.redhat.com/ubi9/ubi:latest
-PROTOC_VERSION   ?= 35.1
 RHEL_PLATFORM    ?=
 
 check-rhel:
@@ -213,22 +214,19 @@ check-rhel:
 	$(CONTAINER_ENGINE) run --rm -t \
 		$(if $(RHEL_PLATFORM),--platform $(RHEL_PLATFORM),) \
 		-v "$(CURDIR)":/src:ro \
-		-e PROTOC_VERSION=$(PROTOC_VERSION) \
 		-e CARGO_TARGET_DIR=/tmp/rhel-target \
 		-e RUSTFLAGS= \
 		$(RHEL_IMAGE) \
 		bash -euo pipefail -c '\
-			dnf install -y -q rust-toolset fontconfig-devel unzip gcc gcc-c++; \
+			dnf install -y -q rust-toolset fontconfig-devel git gcc gcc-c++; \
 			arch=$$(uname -m); \
 			case "$$arch" in \
-				x86_64)  pa=linux-x86_64;   triple=X86_64_UNKNOWN_LINUX_GNU ;; \
-				aarch64) pa=linux-aarch_64; triple=AARCH64_UNKNOWN_LINUX_GNU ;; \
+				x86_64)  triple=X86_64_UNKNOWN_LINUX_GNU ;; \
+				aarch64) triple=AARCH64_UNKNOWN_LINUX_GNU ;; \
 				*) echo "unsupported arch $$arch" >&2; exit 1 ;; \
 			esac; \
-			curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v$$PROTOC_VERSION/protoc-$$PROTOC_VERSION-$$pa.zip"; \
-			unzip -q "protoc-$$PROTOC_VERSION-$$pa.zip" -d /usr/local; \
 			command -v rustup >/dev/null 2>&1 && { echo "rustup unexpectedly present" >&2; exit 1; } || true; \
-			rustc --version; cargo --version; protoc --version; \
+			rustc --version; cargo --version; \
 			export CARGO_TARGET_$${triple}_LINKER=cc; \
 			cd /src && cargo check --workspace --locked --all-targets'
 
@@ -258,3 +256,4 @@ doc: clean-doc
 		-p hyperdb-bootstrap \
 		-p hyperdb-mcp \
 		-p sea-query-hyperdb
+	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --manifest-path hyperdb-compile-check/Cargo.toml
