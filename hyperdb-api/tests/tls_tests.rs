@@ -381,8 +381,17 @@ fn client_certificate_from_another_ca_is_rejected() {
         fixture.path("other_client.key"),
     );
     // Under TLS 1.3 the rejection can arrive after the handshake, on the
-    // first read; the builder's startup exchange is that read.
-    assert_tls_error(connect(&endpoint(&hyper), tls));
+    // first read; the builder's startup exchange is that read. On Windows
+    // the server's close/reset can surface as WSAECONNABORTED (10053) or
+    // WSAECONNRESET (10054) before the TLS alert is read, mapping to
+    // Error::Connection instead of Error::Tls.
+    match connect(&endpoint(&hyper), tls) {
+        Err(Error::Tls(_)) => {}
+        Err(Error::Connection { message, .. })
+            if cfg!(windows)
+                && (message.contains("os error 10053") || message.contains("os error 10054")) => {}
+        other => panic!("expected TLS rejection (or Windows abort/reset), got {other:?}"),
+    }
 }
 
 /// hyperd accepts a cancel request in plaintext too, even with `ssl_force`,
