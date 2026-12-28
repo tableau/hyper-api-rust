@@ -9,9 +9,6 @@
       "component": "hyper-api-rust",
       "changelog-path": "CHANGELOG.md",
       "skip-github-release": true,
-      "prerelease": true,
-      "prerelease-type": "rc",
-      "versioning": "prerelease",
       "extra-files": [
         { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },
         { "type": "generic", "path": "hyperdb-api-core/Cargo.toml" },
