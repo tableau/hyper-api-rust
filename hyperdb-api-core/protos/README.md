@@ -5,6 +5,15 @@
 so consumers and contributors do **not** need `protoc` installed to build the
 crate.
 
+## Upstream Sources
+
+The internal source of truth is `hyper-db-emu/hyper-db`. The public mirror
+lives in the Salesforce Data Cloud Java JDBC adapter
+(`forcedotcom/datacloud-jdbc`):
+
+- `https://github.com/forcedotcom/datacloud-jdbc/blob/main/jdbc-proto/src/main/proto/hyper_service.proto`
+- `https://github.com/forcedotcom/datacloud-jdbc/blob/main/jdbc-proto/src/main/proto/error_details.proto`
+
 ## Regenerating
 
 When either `.proto` file in this directory changes (or when upgrading
