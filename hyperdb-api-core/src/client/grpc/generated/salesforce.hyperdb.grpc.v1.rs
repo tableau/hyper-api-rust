@@ -13,7 +13,7 @@ pub struct QueryParam {
     /// <https://developer.salesforce.com/docs/data/data-cloud-query-guide/references/dc-sql-reference/>
     /// for documentation of Hyper's SQL.
     #[prost(string, tag = "1")]
-    pub query: ::prost::alloc::string::String,
+    pub sql: ::prost::alloc::string::String,
     /// Specify the list of attached databases for this query (optional)
     #[prost(message, repeated, tag = "2")]
     pub databases: ::prost::alloc::vec::Vec<AttachedDatabase>,
@@ -984,6 +984,10 @@ pub mod hyper_service_client {
         /// By default, this call will only return one update before ending the
         /// stream. A client can opt into a streaming mode that will continuously push
         /// updates until the query is done or a timeout is reached.
+        /// The function fails with status code `INTERNAL`/`FAILED_PRECONDITION` if
+        /// the original query encountered a system/user error. Then, the error details
+        /// are the same as for the original query.
+        /// Other error codes indicate that the `GetQueryInfo` call itself failed.
         pub async fn get_query_info(
             &mut self,
             request: impl tonic::IntoRequest<super::QueryInfoParam>,
@@ -1015,6 +1019,10 @@ pub mod hyper_service_client {
         }
         /// Retrieve the results of a previous `ExecuteQuery`. See
         /// `QueryParam::TransferMode`
+        /// The function fails with status code `FAILED_PRECONDITION` if
+        /// the original query encountered a system/user error. Use `GetQueryInfo`
+        /// to retrieve details.
+        /// Other error codes indicate that the `GetQueryResult` call itself failed.
         pub async fn get_query_result(
             &mut self,
             request: impl tonic::IntoRequest<super::QueryResultParam>,

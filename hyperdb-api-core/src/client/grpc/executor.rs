@@ -169,7 +169,7 @@ where
 
     /// Starts query execution.
     pub(crate) async fn execute(&mut self, query: super::proto::QueryParam) -> Result<()> {
-        debug!(query = %query.query, transfer_mode = ?self.transfer_mode, "Executing gRPC query");
+        debug!(query = %query.sql, transfer_mode = ?self.transfer_mode, "Executing gRPC query");
 
         // Create request with metadata
         let mut request = tonic::Request::new(query);

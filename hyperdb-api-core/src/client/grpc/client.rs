@@ -328,7 +328,7 @@ impl GrpcClient {
 
         // Build the query parameter
         let query_param = QueryParam {
-            query: sql.to_string(),
+            sql: sql.to_string(),
             databases: self.build_attached_databases(),
             output_format: output_format.into(),
             settings: self.config.settings.clone(),
@@ -410,7 +410,7 @@ impl GrpcClient {
 
         // Build the query parameter
         let query_param = QueryParam {
-            query: sql.to_string(),
+            sql: sql.to_string(),
             databases: self.build_attached_databases(),
             output_format: output_format.into(),
             settings: self.config.settings.clone(),
@@ -520,7 +520,7 @@ impl GrpcClient {
         debug!(sql = %sql, format = ?output_format, mode = ?transfer_mode, "Executing streaming query");
 
         let query_param = QueryParam {
-            query: sql.to_string(),
+            sql: sql.to_string(),
             databases: self.build_attached_databases(),
             output_format: output_format.into(),
             settings: self.config.settings.clone(),
