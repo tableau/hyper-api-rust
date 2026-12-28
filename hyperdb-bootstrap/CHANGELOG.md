@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Changed
 
 - **Breaking:** Added `#[non_exhaustive]` to `Platform`, `Error`, `VersionSource`, `DigestStatus`, `InstallOptions`, `InstalledHyperd`, `PinnedRelease`, and `VerifyOutcome`.

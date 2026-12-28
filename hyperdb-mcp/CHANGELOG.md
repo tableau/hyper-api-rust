@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Added
 
 - **`status` reports the persistent database's size:** `persistent_table_count` and `persistent_total_rows` (`null` when there is no persistent database). `table_count` and `total_rows` count the local database only, so a populated persistent database previously looked empty.

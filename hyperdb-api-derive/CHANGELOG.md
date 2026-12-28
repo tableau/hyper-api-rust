@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Fixed
 
 - `derive(Table)` now double-quotes the table and column names in `CREATE_SQL`,

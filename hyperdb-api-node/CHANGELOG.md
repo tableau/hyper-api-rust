@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Added
 
 * **A `hyperdb-api-node-linux-arm64-gnu` npm platform package** (Linux arm64,

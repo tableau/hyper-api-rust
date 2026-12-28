@@ -12,6 +12,8 @@ surface, and consumers should depend on `hyperdb-api-derive` instead.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Changed
 
 - Removed redundant `unsafe impl Send`/`Sync` on `CompileTimeDb` and marked internal `pub mod`s as `#[doc(hidden)]`.
