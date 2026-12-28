@@ -1819,6 +1819,49 @@ impl Engine {
         }
     }
 
+    /// User-visible table count and total row count of the persistent
+    /// database, or `None` when there is no persistent database or it cannot
+    /// be read.
+    ///
+    /// Uses the same `public`-schema listing and [`is_internal_table`] filter
+    /// as [`Self::describe_tables_in`], so the numbers agree with
+    /// `describe(database: "persistent")`. A failed per-table `COUNT(*)`
+    /// contributes `0` (mirroring the local counts); a failed listing yields
+    /// `None` so `status` reports `null` rather than a misleading `0`.
+    fn persistent_counts(&self) -> Option<(usize, i64)> {
+        if !self.has_persistent() {
+            return None;
+        }
+        let alias = Self::PERSISTENT_ALIAS;
+        let rows = self
+            .execute_query_to_json(&format!(
+                "SELECT tablename FROM \"{alias}\".pg_catalog.pg_tables \
+                 WHERE schemaname = 'public'"
+            ))
+            .ok()?;
+        let mut tables = 0usize;
+        let mut total = 0i64;
+        for name in rows
+            .iter()
+            .filter_map(|r| r.get("tablename").and_then(Value::as_str))
+            .filter(|n| !is_internal_table(n))
+        {
+            tables += 1;
+            let esc = name.replace('"', "\"\"");
+            total += self
+                .execute_query_to_json(&format!(
+                    "SELECT COUNT(*) AS cnt FROM \"{alias}\".\"public\".\"{esc}\""
+                ))
+                .ok()
+                .and_then(|rs| {
+                    rs.first()
+                        .and_then(|r| r.get("cnt").and_then(Value::as_i64))
+                })
+                .unwrap_or(0);
+        }
+        Some((tables, total))
+    }
+
     /// Collect workspace health and size metrics for the `status` MCP tool.
     ///
     /// Includes `logs` with paths to the `hyperd` log file (if one exists yet)
@@ -1846,6 +1889,8 @@ impl Engine {
             .iter()
             .map(|name| catalog.get_row_count(name.as_str()).unwrap_or(0))
             .sum();
+
+        let persistent_counts = self.persistent_counts();
 
         // Disk size of the ephemeral primary. The persistent file is
         // reported separately when present.
@@ -1890,8 +1935,13 @@ impl Engine {
             "ephemeral_path": self.ephemeral_path.to_string_lossy(),
             "persistent_path": persistent_path_value,
             "has_persistent": self.has_persistent(),
+            // `table_count` / `total_rows` describe the local (ephemeral)
+            // database only; the persistent database is counted separately
+            // so a populated persistent file never reads as empty.
             "table_count": table_count,
             "total_rows": total_rows,
+            "persistent_table_count": persistent_counts.map_or(Value::Null, |(t, _)| json!(t)),
+            "persistent_total_rows": persistent_counts.map_or(Value::Null, |(_, r)| json!(r)),
             "disk_usage_bytes": disk_bytes,
             // Where this engine is talking to hyperd. `hyperd_endpoint` is the
             // libpq endpoint queries run against; `daemon_health_endpoint` is the

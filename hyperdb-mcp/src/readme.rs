@@ -119,7 +119,8 @@ snapshot of every table, for Tableau.
 - `inspect_file`(path, sample_rows?, json_extract_path?) — dry-run schema inference on a CSV|Parquet|
   Arrow IPC|JSON file, no load
 - `status`() → plugin and native/API identity; daemon/Hyper connection facts; local/persistent paths;
-  table count; disk usage; watchers; attachments; read-only flag; `default_database: "local"` (full or
+  `table_count`/`total_rows` (local only) and `persistent_table_count`/`persistent_total_rows` (null if no
+  persistent db); disk usage; watchers; attachments; read-only flag; `default_database: "local"` (full or
   degraded). `engine.connection`, the `hyperd` endpoint for another Hyper client: `transport`
   tcp|unix_domain_socket|named_pipe · `host`, `port` (TCP only, else null) · `socket_path` (IPC only,
   else null) · `connection_descriptor`, the scheme-qualified string `hyperd` emits and the Hyper API
