@@ -853,7 +853,10 @@ Returns the LLM-facing tool index, parameter rules, and usage examples. It takes
 
 Returns MCP/native/API installation identity, daemon and Hyper connection facts,
 `default_database: "local"`, persistent-path state, table/row/disk statistics,
-read-only state, attachments, and active watchers. A full response has
+read-only state, attachments, and active watchers. `table_count` and
+`total_rows` cover the local database only; `persistent_table_count` and
+`persistent_total_rows` cover the persistent database (`null` when there is
+none), so a populated persistent database never reads as empty. A full response has
 `engine_busy: false`. When `engine_busy: true`, the prompt response is partial:
 SQL-dependent statistics are intentionally omitted and `hyperd_running: false`
 is inconclusive. Retry `status` after the in-progress operation completes.

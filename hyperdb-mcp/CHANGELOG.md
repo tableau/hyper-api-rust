@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`status` reports the persistent database's size:** `persistent_table_count` and `persistent_total_rows` (`null` when there is no persistent database). `table_count` and `total_rows` count the local database only, so a populated persistent database previously looked empty.
 - **`HYPERDB_DAEMON_PROBE_INTERVAL`, `_FAILURES`, `_IDLE_INTERVAL` and `_ACTIVE_WINDOW`** tune the daemon's `hyperd` liveness probe: seconds between probes while a client is active (default `5`; `0` turns probing off), silent probes that restart `hyperd` (`3`), seconds between probes when idle (`60`), and seconds after a client heartbeat that count as active (`300`). An unparseable value falls back to its default with a warning.
 - **A `hyperdb-mcp-linux-arm64-gnu` npm platform package** (Linux arm64, glibc),
   so `npx hyperdb-mcp` resolves on ARM Linux hosts. It bundles the pinned

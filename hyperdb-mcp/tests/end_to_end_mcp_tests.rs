@@ -1620,6 +1620,8 @@ async fn status_degraded_returns_promptly_while_engine_locked() -> TestResult {
     for omitted in [
         "table_count",
         "total_rows",
+        "persistent_table_count",
+        "persistent_total_rows",
         "disk_usage_bytes",
         "ephemeral_path",
         "logs",
