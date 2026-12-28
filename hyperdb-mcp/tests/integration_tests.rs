@@ -128,6 +128,50 @@ fn status_reports_workspace_info() {
     assert_eq!(status["total_rows"], 1);
 }
 
+/// `table_count` / `total_rows` describe the local database only, so a
+/// populated persistent database used to read as empty. The persistent
+/// database is reported separately and agrees with `describe`.
+#[test]
+fn status_reports_persistent_counts_separately() {
+    let te = TestEngine::new_ephemeral();
+    te.engine
+        .execute_command("CREATE TABLE metrics (id INT)")
+        .unwrap();
+    te.engine
+        .execute_command("INSERT INTO metrics VALUES (1)")
+        .unwrap();
+    te.engine
+        .execute_command("CREATE TABLE \"persistent\".public.kept (id INT)")
+        .unwrap();
+    te.engine
+        .execute_command("INSERT INTO \"persistent\".public.kept VALUES (1), (2), (3)")
+        .unwrap();
+    // Internal tables must not be counted, matching `describe`.
+    te.engine
+        .execute_command("CREATE TABLE \"persistent\".public._hyperdb_internal (id INT)")
+        .unwrap();
+
+    let status = te.engine.status().unwrap();
+    assert_eq!(status["has_persistent"], true);
+    assert_eq!(status["table_count"], 1, "local count is unchanged");
+    assert_eq!(status["total_rows"], 1, "local count is unchanged");
+    assert_eq!(status["persistent_table_count"], 1);
+    assert_eq!(status["persistent_total_rows"], 3);
+
+    let described = te.engine.describe_tables_in(Some("persistent")).unwrap();
+    assert_eq!(status["persistent_table_count"], described.len());
+}
+
+/// With no persistent database the persistent counts are `null`, not `0`.
+#[test]
+fn status_persistent_counts_are_null_without_persistent() {
+    let engine = hyperdb_mcp::engine::Engine::new_no_daemon(None).expect("engine");
+    let status = engine.status().unwrap();
+    assert_eq!(status["has_persistent"], false);
+    assert!(status["persistent_table_count"].is_null());
+    assert!(status["persistent_total_rows"].is_null());
+}
+
 /// Verify that append mode across multiple ingest calls accumulates rows
 /// rather than replacing them. First call loads 2 rows, second appends 1,
 /// final count should be 3.

@@ -1738,7 +1738,8 @@ impl HyperMcpServer {
     ///
     /// Includes everything answerable from `self` fields + a fast daemon-health
     /// check (read `daemon.json` + one PING to the known health endpoint, max
-    /// ~300ms). Omits `table_count`, `total_rows`, `disk_usage_bytes`,
+    /// ~300ms). Omits `table_count`, `total_rows`, `persistent_table_count`,
+    /// `persistent_total_rows`, `disk_usage_bytes`,
     /// `ephemeral_path`, and `logs` (which require the engine / SQL against
     /// hyperd).
     ///
