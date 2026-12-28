@@ -1403,31 +1403,23 @@ pub(crate) fn parse_error_response(
     let mut severity = String::from("ERROR");
     let mut code = String::from("00000");
     let mut message = String::from("unknown error");
+    let mut detail = None;
+    let mut hint = None;
 
     for field in body.fields().filter_map(|r| {
         r.map_err(|e| trace!(target: "hyperdb_api_core::client", error = %e, "dropped error parsing error response field")).ok()
     }) {
-        match field.type_() {
-            b'S' | b'V' => {
-                if let Ok(s) = field.value() {
-                    severity = s.to_string();
-                }
-            }
-            b'C' => {
-                if let Ok(s) = field.value() {
-                    code = s.to_string();
-                }
-            }
-            b'M' => {
-                if let Ok(s) = field.value() {
-                    message = s.to_string();
-                }
-            }
+        match (field.type_(), field.value()) {
+            (b'S' | b'V', Ok(value)) => value.clone_into(&mut severity),
+            (b'C', Ok(value)) => value.clone_into(&mut code),
+            (b'M', Ok(value)) => value.clone_into(&mut message),
+            (b'D', Ok(value)) => detail = Some(value.to_owned()),
+            (b'H', Ok(value)) => hint = Some(value.to_owned()),
             _ => {}
         }
     }
 
-    Error::db(&severity, &code, &message)
+    Error::db(&severity, code, &message, detail, hint)
 }
 
 #[cfg(test)]
@@ -1452,6 +1444,54 @@ mod tests {
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    /// A server error followed by the idle ReadyForQuery that consume_error drains.
+    fn error_stream(fields: &[u8]) -> Cursor<Vec<u8>> {
+        let mut bytes = vec![b'E'];
+        let length = u32::try_from(4 + fields.len() + 1).unwrap();
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(fields);
+        bytes.push(0);
+        bytes.extend_from_slice(b"Z\0\0\0\x05I");
+        Cursor::new(bytes)
+    }
+
+    #[test]
+    fn wire_error_keeps_detail_and_hint_separate_from_message() {
+        let mut conn = RawConnection::new(error_stream(
+            b"SERROR\0C23505\0Mduplicate key\0DKey (id)=(42) already exists.\0HChoose another key.\0",
+        ));
+        let Message::ErrorResponse(body) = conn.read_message().unwrap() else {
+            panic!("expected ErrorResponse");
+        };
+        let err = conn.consume_error(&body);
+        assert_eq!(err.message(), "ERROR: duplicate key (23505)");
+        assert_eq!(err.sqlstate(), Some("23505"));
+        assert_eq!(err.detail(), Some("Key (id)=(42) already exists."));
+        assert_eq!(err.hint(), Some("Choose another key."));
+        assert!(conn.is_healthy());
+    }
+
+    #[tokio::test]
+    async fn wire_error_diagnostics_are_optional() {
+        use crate::client::AsyncRawConnection;
+
+        for (fields, detail, hint) in [
+            (&b"Mfailed\0"[..], None, None),
+            (b"Dreason\0Mfailed\0", Some("reason"), None),
+            (b"Mfailed\0Hretry\0", None, Some("retry")),
+        ] {
+            let mut conn = AsyncRawConnection::new(error_stream(fields));
+            let Message::ErrorResponse(body) = conn.read_message().await.unwrap() else {
+                panic!("expected ErrorResponse");
+            };
+            let err = conn.consume_error(&body).await;
+            assert_eq!(err.message(), "ERROR: failed (00000)");
+            assert_eq!(err.detail(), detail);
+            assert_eq!(err.hint(), hint);
+            assert!(conn.is_healthy());
         }
     }
 
