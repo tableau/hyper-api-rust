@@ -82,6 +82,12 @@ inline = [
 "5" = "string-filter"
 "6" = "time-series"
 
+[queries.expected."1"]
+rows = 1
+
+[queries.expected."2"]
+rows = 1
+
 [dataset]
 kind = "none"
 db_filename = "sample.hyper"

@@ -61,6 +61,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -154,6 +155,17 @@ struct SetupSection {
     benchmark_load: bool,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryExpectation {
+    #[serde(default)]
+    rows: Option<u64>,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    hash_mode: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QueriesSection {
@@ -175,12 +187,26 @@ struct QueriesSection {
     include: QueryInclude,
     #[serde(default)]
     categories: BTreeMap<String, String>,
+    #[serde(default = "default_one")]
+    concurrency: usize,
+    #[serde(default)]
+    stream_order: Option<String>,
+    #[serde(default)]
+    stream_seed: Option<u64>,
+    #[serde(default)]
+    hash_mode: Option<String>,
+    #[serde(default)]
+    expected: BTreeMap<String, QueryExpectation>,
     #[serde(default)]
     warmup_runs: usize,
     #[serde(default = "default_runs")]
     runs: usize,
     #[serde(default)]
     timeout_secs: u64,
+}
+
+fn default_one() -> usize {
+    1
 }
 
 fn default_runs() -> usize {
@@ -318,6 +344,10 @@ struct RunRecord {
     #[serde(default)]
     warmup_runs: usize,
     runs_per_query: usize,
+    #[serde(default = "default_one")]
+    concurrency: usize,
+    #[serde(default)]
+    stream_order: String,
     #[serde(default)]
     timeout_secs: u64,
     load_secs: Option<f64>,
@@ -344,6 +374,13 @@ struct MachineInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct StreamTiming {
+    stream_id: usize,
+    iteration: usize,
+    elapsed_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct QueryRecord {
     index: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -354,7 +391,15 @@ struct QueryRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hot_max_secs: Option<f64>,
     runs_secs: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stream_timings: Vec<StreamTiming>,
     rows_returned: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -394,14 +439,20 @@ struct RunRow {
     compression: String,
     warmup_runs: usize,
     runs_per_query: usize,
+    concurrency: usize,
+    stream_order: String,
     timeout_secs: u64,
     load_secs: Option<f64>,
+    throughput_wall_secs: Option<f64>,
+    queries_per_sec: Option<f64>,
+    streams_per_hour: Option<f64>,
     total_cold_secs: f64,
     total_hot_min_secs: f64,
     total_hot_median_secs: f64,
     geomean_hot_min_secs: f64,
     passed: usize,
     failed: usize,
+    verify_failed: usize,
     hyperd_params_json: String,
 }
 
@@ -423,6 +474,9 @@ struct QueryResultRow {
     hot_median_secs: f64,
     hot_max_secs: Option<f64>,
     rows_returned: u64,
+    result_sha256: Option<String>,
+    verified: Option<bool>,
+    verification_error: Option<String>,
     error: Option<String>,
 }
 
@@ -436,6 +490,7 @@ struct QueryIterationRow {
     query_index: usize,
     query_label: String,
     query_category: Option<String>,
+    stream_id: usize,
     iteration: usize,
     is_cold: bool,
     elapsed_secs: f64,
@@ -449,11 +504,65 @@ struct SummaryStats {
     geomean_hot_min_secs: f64,
     passed: usize,
     failed: usize,
+    #[serde(default)]
+    verify_failed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    throughput_wall_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queries_per_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    streams_per_hour: Option<f64>,
 }
 
 // ============================================================================
 // Enums & CLI Configuration
 // ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamOrder {
+    Sequential,
+    Rotated,
+    Shuffled,
+}
+
+impl StreamOrder {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "sequential" => Ok(StreamOrder::Sequential),
+            "rotated" => Ok(StreamOrder::Rotated),
+            "shuffled" => Ok(StreamOrder::Shuffled),
+            other => Err(format!(
+                "invalid stream_order: '{other}' (expected sequential|rotated|shuffled)"
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            StreamOrder::Sequential => "sequential",
+            StreamOrder::Rotated => "rotated",
+            StreamOrder::Shuffled => "shuffled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HashMode {
+    Ordered,
+    Unordered,
+}
+
+impl HashMode {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "ordered" => Ok(HashMode::Ordered),
+            "unordered" => Ok(HashMode::Unordered),
+            other => Err(format!(
+                "invalid hash_mode: '{other}' (expected ordered|unordered)"
+            )),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColdMode {
@@ -544,6 +653,12 @@ struct CliArgs {
     queries_override: Option<String>,
     runs_override: Option<usize>,
     warmup_override: Option<usize>,
+    concurrency_override: Option<usize>,
+    stream_order_override: Option<StreamOrder>,
+    stream_seed_override: Option<u64>,
+    verify: bool,
+    verify_mode_override: Option<HashMode>,
+    strict_verify: bool,
     transport_override: Option<TransportMode>,
     cold_mode_override: Option<ColdMode>,
     compression_override: Option<Compression>,
@@ -568,6 +683,10 @@ struct CliArgs {
     markdown_out: Option<PathBuf>,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "resolved configuration mirrors independent boolean options"
+)]
 struct EffectiveRunConfig {
     suite_dir: PathBuf,
     history_dir: PathBuf,
@@ -582,6 +701,12 @@ struct EffectiveRunConfig {
     index_base: usize,
     warmup_runs: usize,
     runs: usize,
+    concurrency: usize,
+    stream_order: StreamOrder,
+    stream_seed: u64,
+    verify: bool,
+    hash_mode: HashMode,
+    strict_verify: bool,
     timeout_secs: u64,
     benchmark_load: bool,
     official_effective: bool,
@@ -628,6 +753,14 @@ BENCHMARK OPTIONS:
                             ([queries].format: 'lines' (default) or 'semicolon')
   --warmup <N>              Override [queries].warmup_runs (discarded before timing)
   --runs <N>                Override [queries].runs (measured: 1 = cold, 2..N = hot)
+  --concurrency <N>         Number of concurrent query streams (default: 1; >1 runs
+                            multi-stream throughput mode with one connection per stream)
+  --stream-order <MODE>     Per-stream query ordering: sequential|rotated|shuffled
+                            (default: rotated when concurrency > 1, else sequential)
+  --stream-seed <U64>       Deterministic seed for shuffled stream order (default: 42)
+  --verify                  Compute result SHA-256 checksums and check [queries.expected]
+  --verify-mode <MODE>      Result hash mode: unordered|ordered (default: unordered)
+  --strict-verify           Exit non-zero if any query fails verification checks
   --timeout <SECS>          Override [queries].timeout_secs (0 = no timeout)
 
 HISTORY & COMPARISON OPTIONS:
@@ -737,6 +870,12 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut queries_override = None;
     let mut runs_override = None;
     let mut warmup_override = None;
+    let mut concurrency_override = None;
+    let mut stream_order_override = None;
+    let mut stream_seed_override = None;
+    let mut verify = false;
+    let mut verify_mode_override = None;
+    let mut strict_verify = false;
     let mut transport_override = None;
     let mut cold_mode_override = None;
     let mut compression_override = None;
@@ -842,6 +981,37 @@ fn parse_args() -> Result<CliArgs, String> {
                         .map_err(|_| format!("invalid --timeout value: {v}"))?,
                 );
             }
+            "--concurrency" => {
+                let v = args.next().ok_or("--concurrency requires a number")?;
+                let n: usize = v
+                    .parse()
+                    .map_err(|_| format!("invalid --concurrency value: {v}"))?;
+                if n == 0 {
+                    return Err("--concurrency must be >= 1".to_string());
+                }
+                concurrency_override = Some(n);
+            }
+            "--stream-order" => {
+                let v = args
+                    .next()
+                    .ok_or("--stream-order requires sequential|rotated|shuffled")?;
+                stream_order_override = Some(StreamOrder::parse(&v)?);
+            }
+            "--stream-seed" => {
+                let v = args.next().ok_or("--stream-seed requires a u64")?;
+                stream_seed_override = Some(
+                    v.parse()
+                        .map_err(|_| format!("invalid --stream-seed value: {v}"))?,
+                );
+            }
+            "--verify" => verify = true,
+            "--verify-mode" => {
+                let v = args
+                    .next()
+                    .ok_or("--verify-mode requires ordered or unordered")?;
+                verify_mode_override = Some(HashMode::parse(&v)?);
+            }
+            "--strict-verify" => strict_verify = true,
             "--param" => {
                 let v = args.next().ok_or("--param requires KEY=VALUE")?;
                 let (k, val) = parse_param_kv(&v)?;
@@ -941,6 +1111,12 @@ fn parse_args() -> Result<CliArgs, String> {
         queries_override,
         runs_override,
         warmup_override,
+        concurrency_override,
+        stream_order_override,
+        stream_seed_override,
+        verify,
+        verify_mode_override,
+        strict_verify,
         transport_override,
         cold_mode_override,
         compression_override,
@@ -1080,6 +1256,36 @@ fn validate_suite_config(suite: &SuiteConfig) -> Result<(), String> {
             ));
         }
     }
+    if suite.queries.concurrency == 0 {
+        return Err("[queries].concurrency must be >= 1".to_string());
+    }
+    if let Some(order) = &suite.queries.stream_order {
+        StreamOrder::parse(order)?;
+    }
+    if let Some(mode) = &suite.queries.hash_mode {
+        HashMode::parse(mode)?;
+    }
+    for (k, exp) in &suite.queries.expected {
+        let num: usize = k.parse().map_err(|_| {
+            format!("[queries.expected] key '{k}' must be a non-negative integer query number")
+        })?;
+        if num < suite.queries.index_base {
+            return Err(format!(
+                "[queries.expected] key {num} is below [queries].index_base ({})",
+                suite.queries.index_base
+            ));
+        }
+        let sha = exp.sha256.trim();
+        if !sha.is_empty() && (sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(format!(
+                "[queries.expected.{num}].sha256 must be a 64-character hex string (got len {})",
+                sha.len()
+            ));
+        }
+        if let Some(hm) = &exp.hash_mode {
+            HashMode::parse(hm)?;
+        }
+    }
     if let Some(t) = &suite.hyper.transport {
         parse_transport(t)?;
     }
@@ -1178,6 +1384,14 @@ fn url_basename(url: &str) -> String {
     }
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
 fn compute_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path)
         .map_err(|e| format!("failed to open '{}' for hashing: {e}", path.display()))?;
@@ -1192,12 +1406,279 @@ fn compute_sha256(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        let _ = write!(hex, "{b:02x}");
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+// ============================================================================
+// Result Hashing, Verification & Multi-Stream Coordination
+// ============================================================================
+
+enum ResultHasher {
+    Ordered(Sha256),
+    Unordered { acc: [u64; 4], row_count: u64 },
+}
+
+impl ResultHasher {
+    fn new(mode: HashMode) -> Self {
+        match mode {
+            HashMode::Ordered => ResultHasher::Ordered(Sha256::new()),
+            HashMode::Unordered => ResultHasher::Unordered {
+                acc: [0; 4],
+                row_count: 0,
+            },
+        }
     }
-    Ok(hex)
+
+    fn update_row(&mut self, row: &hyperdb_api::Row) {
+        let col_count = row.column_count();
+        let mut row_hasher = match self {
+            ResultHasher::Ordered(h) => {
+                h.update(u32::try_from(col_count).unwrap_or(u32::MAX).to_le_bytes());
+                None
+            }
+            ResultHasher::Unordered { .. } => {
+                let mut h = Sha256::new();
+                h.update(u32::try_from(col_count).unwrap_or(u32::MAX).to_le_bytes());
+                Some(h)
+            }
+        };
+        let target: &mut Sha256 = match self {
+            ResultHasher::Ordered(h) => h,
+            ResultHasher::Unordered { .. } => {
+                // Always initialized above for Unordered.
+                let Some(h) = row_hasher.as_mut() else {
+                    return;
+                };
+                h
+            }
+        };
+        for col in 0..col_count {
+            if row.is_null(col) {
+                target.update([0_u8]);
+            } else if let Some(bytes) = row.get_bytes(col) {
+                target.update([1_u8]);
+                target.update(u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
+                target.update(&bytes);
+            } else {
+                let s = row.get_string(col).unwrap_or_default();
+                let sb = s.as_bytes();
+                target.update([2_u8]);
+                target.update(u32::try_from(sb.len()).unwrap_or(u32::MAX).to_le_bytes());
+                target.update(sb);
+            }
+        }
+        if let ResultHasher::Unordered { acc, row_count } = self
+            && let Some(h) = row_hasher
+        {
+            let digest = h.finalize();
+            let b: &[u8] = &digest;
+            for (lane, slot) in acc.iter_mut().enumerate() {
+                let off = lane * 8;
+                if let Ok(chunk) = <[u8; 8]>::try_from(&b[off..off + 8]) {
+                    *slot = slot.wrapping_add(u64::from_le_bytes(chunk));
+                }
+            }
+            *row_count = row_count.saturating_add(1);
+        }
+    }
+
+    #[cfg(test)]
+    fn update_cells(&mut self, cells: &[Option<&[u8]>]) {
+        let mut row_hasher = match self {
+            ResultHasher::Ordered(h) => {
+                h.update(u32::try_from(cells.len()).unwrap_or(u32::MAX).to_le_bytes());
+                None
+            }
+            ResultHasher::Unordered { .. } => {
+                let mut h = Sha256::new();
+                h.update(u32::try_from(cells.len()).unwrap_or(u32::MAX).to_le_bytes());
+                Some(h)
+            }
+        };
+        let target: &mut Sha256 = match self {
+            ResultHasher::Ordered(h) => h,
+            ResultHasher::Unordered { .. } => {
+                let Some(h) = row_hasher.as_mut() else {
+                    return;
+                };
+                h
+            }
+        };
+        for cell in cells {
+            match cell {
+                None => target.update([0_u8]),
+                Some(bytes) => {
+                    target.update([1_u8]);
+                    target.update(u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
+                    target.update(bytes);
+                }
+            }
+        }
+        if let ResultHasher::Unordered { acc, row_count } = self
+            && let Some(h) = row_hasher
+        {
+            let digest = h.finalize();
+            let b: &[u8] = &digest;
+            for (lane, slot) in acc.iter_mut().enumerate() {
+                let off = lane * 8;
+                if let Ok(chunk) = <[u8; 8]>::try_from(&b[off..off + 8]) {
+                    *slot = slot.wrapping_add(u64::from_le_bytes(chunk));
+                }
+            }
+            *row_count = row_count.saturating_add(1);
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            ResultHasher::Ordered(h) => hex_encode(&h.finalize()),
+            ResultHasher::Unordered { acc, row_count } => {
+                let mut h = Sha256::new();
+                h.update(row_count.to_le_bytes());
+                for lane in acc {
+                    h.update(lane.to_le_bytes());
+                }
+                hex_encode(&h.finalize())
+            }
+        }
+    }
+}
+
+fn verify_query_result(
+    rows_returned: u64,
+    result_sha256: Option<&str>,
+    exp: Option<&QueryExpectation>,
+) -> (Option<bool>, Option<String>) {
+    let Some(exp) = exp else {
+        return (None, None);
+    };
+    let expected_sha = exp.sha256.trim().to_ascii_lowercase();
+    if exp.rows.is_none() && expected_sha.is_empty() {
+        return (None, None);
+    }
+    let mut errs = Vec::new();
+    if let Some(exp_rows) = exp.rows
+        && rows_returned != exp_rows
+    {
+        errs.push(format!("rows: expected {exp_rows}, got {rows_returned}"));
+    }
+    if !expected_sha.is_empty() {
+        match result_sha256 {
+            Some(actual) if actual.eq_ignore_ascii_case(&expected_sha) => {}
+            Some(actual) => {
+                errs.push(format!("sha256: expected {expected_sha}, got {actual}"));
+            }
+            None => {
+                errs.push("sha256: expected hash but none was computed".to_string());
+            }
+        }
+    }
+    if errs.is_empty() {
+        (Some(true), None)
+    } else {
+        (Some(false), Some(errs.join("; ")))
+    }
+}
+
+fn resolved_query_hash_mode(
+    eff: &EffectiveRunConfig,
+    exp: Option<&QueryExpectation>,
+) -> Option<HashMode> {
+    let exp_has_sha = exp.is_some_and(|e| !e.sha256.trim().is_empty());
+    if !eff.verify && !exp_has_sha {
+        return None;
+    }
+    let mode = exp
+        .and_then(|e| e.hash_mode.as_deref())
+        .and_then(|s| HashMode::parse(s).ok())
+        .unwrap_or(eff.hash_mode);
+    Some(mode)
+}
+
+struct SyncGate {
+    target: usize,
+    state: Mutex<(usize, bool)>,
+    cvar: Condvar,
+}
+
+impl SyncGate {
+    fn new(target: usize) -> Self {
+        Self {
+            target,
+            state: Mutex::new((0, false)),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn abort(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.1 = true;
+            self.cvar.notify_all();
+        }
+    }
+
+    fn arrive_and_wait(&self, on_last: impl FnOnce()) -> bool {
+        let Ok(mut guard) = self.state.lock() else {
+            return false;
+        };
+        if guard.1 {
+            return false;
+        }
+        guard.0 += 1;
+        if guard.0 >= self.target {
+            on_last();
+            self.cvar.notify_all();
+            return true;
+        }
+        while guard.0 < self.target && !guard.1 {
+            guard = match self.cvar.wait(guard) {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
+        }
+        !guard.1
+    }
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn permute_indices(
+    len: usize,
+    stream_id: usize,
+    concurrency: usize,
+    order: StreamOrder,
+    seed: u64,
+) -> Vec<usize> {
+    let mut idxs: Vec<usize> = (0..len).collect();
+    if len <= 1 {
+        return idxs;
+    }
+    match order {
+        StreamOrder::Sequential => idxs,
+        StreamOrder::Rotated => {
+            let offset = (stream_id * len).checked_div(concurrency).unwrap_or(0) % len;
+            idxs.rotate_left(offset);
+            idxs
+        }
+        StreamOrder::Shuffled => {
+            let stream_u64 = u64::try_from(stream_id).unwrap_or(0);
+            let mut state = seed ^ stream_u64.wrapping_mul(0x517c_c1b7_2722_0a95);
+            for i in (1..len).rev() {
+                let bound = u64::try_from(i + 1).unwrap_or(1);
+                let pick = splitmix64_next(&mut state) % bound;
+                if let Ok(j) = usize::try_from(pick) {
+                    idxs.swap(i, j);
+                }
+            }
+            idxs
+        }
+    }
 }
 
 fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
@@ -2193,7 +2674,11 @@ fn cleanup_downloaded_datasets(suite: &SuiteConfig, paths: &[PathBuf]) {
     }
 }
 
-fn execute_one_pass(conn: &Connection, sql: &str) -> Result<(f64, u64), String> {
+fn execute_one_pass(
+    conn: &Connection,
+    sql: &str,
+    hash_mode: Option<HashMode>,
+) -> Result<(f64, u64, Option<String>), String> {
     let stmts = split_sql_statements(sql);
     if stmts.is_empty() {
         return Err("empty query".to_string());
@@ -2202,16 +2687,23 @@ fn execute_one_pass(conn: &Connection, sql: &str) -> Result<(f64, u64), String> 
         let t0 = Instant::now();
         let mut rs = conn.execute_query(&stmts[0]).map_err(|e| e.to_string())?;
         let mut n = 0_u64;
+        let mut hasher = hash_mode.map(ResultHasher::new);
         loop {
             match rs.next_chunk() {
                 Ok(Some(chunk)) => {
                     n = n.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                    if let Some(h) = hasher.as_mut() {
+                        for row in &chunk {
+                            h.update_row(row);
+                        }
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => return Err(e.to_string()),
             }
         }
-        return Ok((t0.elapsed().as_secs_f64(), n));
+        let digest = hasher.map(ResultHasher::finish);
+        return Ok((t0.elapsed().as_secs_f64(), n, digest));
     }
 
     // Multi-statement query (e.g. CREATE TEMP VIEW; SELECT ...; DROP VIEW;).
@@ -2227,7 +2719,7 @@ fn execute_one_pass(conn: &Connection, sql: &str) -> Result<(f64, u64), String> 
         for s in &stmts {
             conn.execute_command(s).map_err(|e| e.to_string())?;
         }
-        return Ok((t0.elapsed().as_secs_f64(), 0));
+        return Ok((t0.elapsed().as_secs_f64(), 0, None));
     };
 
     for s in &stmts[..q_idx] {
@@ -2241,25 +2733,31 @@ fn execute_one_pass(conn: &Connection, sql: &str) -> Result<(f64, u64), String> 
         }
     }
 
-    let query_res = (|| -> Result<u64, String> {
+    let query_res = (|| -> Result<(u64, Option<String>), String> {
         let mut rs = conn
             .execute_query(&stmts[q_idx])
             .map_err(|e| e.to_string())?;
         let mut n = 0_u64;
+        let mut hasher = hash_mode.map(ResultHasher::new);
         loop {
             match rs.next_chunk() {
                 Ok(Some(chunk)) => {
                     n = n.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                    if let Some(h) = hasher.as_mut() {
+                        for row in &chunk {
+                            h.update_row(row);
+                        }
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Ok(n)
+        Ok((n, hasher.map(ResultHasher::finish)))
     })();
 
     match query_res {
-        Ok(n) => {
+        Ok((n, digest)) => {
             let mut first_err: Option<String> = None;
             for s in &stmts[q_idx + 1..] {
                 if first_err.is_none() {
@@ -2273,7 +2771,7 @@ fn execute_one_pass(conn: &Connection, sql: &str) -> Result<(f64, u64), String> 
             if let Some(err) = first_err {
                 Err(err)
             } else {
-                Ok((t0.elapsed().as_secs_f64(), n))
+                Ok((t0.elapsed().as_secs_f64(), n, digest))
             }
         }
         Err(err) => {
@@ -2294,10 +2792,12 @@ fn execute_single_query(
     sql: &str,
     warmup_runs: usize,
     runs: usize,
+    hash_mode: Option<HashMode>,
+    expectation: Option<&QueryExpectation>,
 ) -> QueryRecord {
     // Discard warmup runs before starting measured timings.
     for _ in 0..warmup_runs {
-        if let Err(err) = execute_one_pass(conn, sql) {
+        if let Err(err) = execute_one_pass(conn, sql, None) {
             println!("  Q{display_idx:<2} ERROR (warmup): {err}");
             return QueryRecord {
                 index: display_idx,
@@ -2307,7 +2807,11 @@ fn execute_single_query(
                 hot_median_secs: 0.0,
                 hot_max_secs: None,
                 runs_secs: Vec::new(),
+                stream_timings: Vec::new(),
                 rows_returned: 0,
+                result_sha256: None,
+                verified: None,
+                verification_error: None,
                 error: Some(err),
             };
         }
@@ -2315,12 +2819,21 @@ fn execute_single_query(
 
     let mut runs_secs = Vec::with_capacity(runs);
     let mut rows_returned = 0_u64;
+    let mut result_sha256: Option<String> = None;
+    let mut pass_row_mismatch: Option<String> = None;
     for r in 0..runs {
-        match execute_one_pass(conn, sql) {
-            Ok((elapsed, n)) => {
+        let pass_hash = if r == 0 { hash_mode } else { None };
+        match execute_one_pass(conn, sql, pass_hash) {
+            Ok((elapsed, n, digest)) => {
                 runs_secs.push(elapsed);
                 if r == 0 {
                     rows_returned = n;
+                    result_sha256 = digest;
+                } else if n != rows_returned && pass_row_mismatch.is_none() {
+                    pass_row_mismatch = Some(format!(
+                        "non-deterministic row count across passes: pass 1={rows_returned}, pass {}={n}",
+                        r + 1
+                    ));
                 }
             }
             Err(err) => {
@@ -2333,7 +2846,11 @@ fn execute_single_query(
                     hot_median_secs: 0.0,
                     hot_max_secs: None,
                     runs_secs,
+                    stream_timings: Vec::new(),
                     rows_returned,
+                    result_sha256,
+                    verified: None,
+                    verification_error: None,
                     error: Some(err),
                 };
             }
@@ -2349,8 +2866,25 @@ fn execute_single_query(
     let hot_min = hot_slice.iter().copied().reduce(f64::min).unwrap_or(cold);
     let hot_max = hot_slice.iter().copied().reduce(f64::max).unwrap_or(cold);
     let hot_median = median(hot_slice);
+    let (mut verified, mut verification_error) =
+        verify_query_result(rows_returned, result_sha256.as_deref(), expectation);
+    if let Some(msg) = pass_row_mismatch {
+        verified = Some(false);
+        verification_error = Some(match verification_error {
+            Some(existing) => format!("{existing}; {msg}"),
+            None => msg,
+        });
+    }
+    let verify_suffix = match verified {
+        Some(true) => "  [ok]".to_string(),
+        Some(false) => format!(
+            "  [VERIFY FAIL: {}]",
+            verification_error.as_deref().unwrap_or("mismatch")
+        ),
+        None => String::new(),
+    };
     println!(
-        "  Q{display_idx:<2}  cold={cold:7.4}s  hot_min={hot_min:7.4}s  hot_med={hot_median:7.4}s  rows={rows_returned}"
+        "  Q{display_idx:<2}  cold={cold:7.4}s  hot_min={hot_min:7.4}s  hot_med={hot_median:7.4}s  rows={rows_returned}{verify_suffix}"
     );
     QueryRecord {
         index: display_idx,
@@ -2360,9 +2894,307 @@ fn execute_single_query(
         hot_median_secs: hot_median,
         hot_max_secs: Some(hot_max),
         runs_secs,
+        stream_timings: Vec::new(),
         rows_returned,
+        result_sha256,
+        verified,
+        verification_error,
         error: None,
     }
+}
+
+struct StreamSample {
+    stream_id: usize,
+    iteration: usize,
+    display_idx: usize,
+    elapsed_secs: f64,
+    rows_returned: u64,
+    result_sha256: Option<String>,
+    error: Option<String>,
+}
+
+struct MultiStreamOutcome {
+    records: Vec<QueryRecord>,
+    row_count: Option<u64>,
+    wall_secs: f64,
+    queries_per_sec: f64,
+    streams_per_hour: Option<f64>,
+}
+
+fn run_engine_multistream(
+    endpoint: &str,
+    db_path_str: &str,
+    suite: &SuiteConfig,
+    eff: &EffectiveRunConfig,
+    selected_queries: &[(usize, String)],
+) -> Result<MultiStreamOutcome, String> {
+    let connect_gate = SyncGate::new(eff.concurrency);
+    let warmup_gate = SyncGate::new(eff.concurrency);
+    let wall_start: OnceLock<Instant> = OnceLock::new();
+
+    let worker_results: Vec<Result<Vec<StreamSample>, String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(eff.concurrency);
+        for stream_id in 0..eff.concurrency {
+            let connect_gate_ref = &connect_gate;
+            let warmup_gate_ref = &warmup_gate;
+            let wall_start_ref = &wall_start;
+            let order = permute_indices(
+                selected_queries.len(),
+                stream_id,
+                eff.concurrency,
+                eff.stream_order,
+                eff.stream_seed,
+            );
+            handles.push(scope.spawn(move || -> Result<Vec<StreamSample>, String> {
+                let conn = match open_db_connection(endpoint, db_path_str, eff.timeout_secs) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        connect_gate_ref.abort();
+                        return Err(format!("stream {stream_id} failed to connect: {e}"));
+                    }
+                };
+                if !connect_gate_ref.arrive_and_wait(|| {}) {
+                    let _ = conn.close();
+                    return Err(format!("stream {stream_id} aborted during connect barrier"));
+                }
+
+                for _ in 0..eff.warmup_runs {
+                    for &qi in &order {
+                        let (_, sql) = &selected_queries[qi];
+                        if let Err(e) = execute_one_pass(&conn, sql, None) {
+                            warmup_gate_ref.abort();
+                            let _ = conn.close();
+                            return Err(format!("stream {stream_id} warmup error: {e}"));
+                        }
+                    }
+                }
+                if !warmup_gate_ref.arrive_and_wait(|| {
+                    let _ = wall_start_ref.set(Instant::now());
+                }) {
+                    let _ = conn.close();
+                    return Err(format!("stream {stream_id} aborted during warmup barrier"));
+                }
+
+                let mut samples = Vec::with_capacity(eff.runs * order.len());
+                for pass in 0..eff.runs {
+                    for &qi in &order {
+                        let (display_idx, sql) = &selected_queries[qi];
+                        let exp = suite.queries.expected.get(&display_idx.to_string());
+                        let pass_hash = if stream_id == 0 && pass == 0 {
+                            resolved_query_hash_mode(eff, exp)
+                        } else {
+                            None
+                        };
+                        match execute_one_pass(&conn, sql, pass_hash) {
+                            Ok((elapsed, rows, digest)) => samples.push(StreamSample {
+                                stream_id,
+                                iteration: pass + 1,
+                                display_idx: *display_idx,
+                                elapsed_secs: elapsed,
+                                rows_returned: rows,
+                                result_sha256: digest,
+                                error: None,
+                            }),
+                            Err(err) => samples.push(StreamSample {
+                                stream_id,
+                                iteration: pass + 1,
+                                display_idx: *display_idx,
+                                elapsed_secs: 0.0,
+                                rows_returned: 0,
+                                result_sha256: None,
+                                error: Some(err),
+                            }),
+                        }
+                    }
+                }
+                let _ = conn.close();
+                Ok(samples)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("worker thread panicked".to_string()))
+            })
+            .collect()
+    });
+
+    let wall_secs = wall_start.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
+
+    let mut all_samples = Vec::new();
+    let mut first_worker_err: Option<String> = None;
+    for res in worker_results {
+        match res {
+            Ok(s) => all_samples.extend(s),
+            Err(e) => {
+                if first_worker_err.is_none() {
+                    first_worker_err = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(err) = first_worker_err {
+        return Err(err);
+    }
+
+    let mut by_query: BTreeMap<usize, Vec<StreamSample>> = BTreeMap::new();
+    let mut total_ok_execs = 0_usize;
+    let mut total_err_execs = 0_usize;
+    for s in all_samples {
+        if s.error.is_none() {
+            total_ok_execs += 1;
+        } else {
+            total_err_execs += 1;
+        }
+        by_query.entry(s.display_idx).or_default().push(s);
+    }
+
+    let mut records = Vec::with_capacity(selected_queries.len());
+    for (display_idx, _) in selected_queries {
+        let category = suite
+            .queries
+            .categories
+            .get(&display_idx.to_string())
+            .map(|s| s.trim().to_string());
+        let exp = suite.queries.expected.get(&display_idx.to_string());
+        let mut samples = by_query.remove(display_idx).unwrap_or_default();
+        samples.sort_by_key(|s| (s.stream_id, s.iteration));
+
+        let mut runs_secs = Vec::new();
+        let mut stream_timings = Vec::with_capacity(samples.len());
+        let mut first_err: Option<String> = None;
+        let mut first_rows: Option<u64> = None;
+        let mut row_mismatch: Option<String> = None;
+        let mut result_sha256: Option<String> = None;
+        let mut first_pass_secs: Option<f64> = None;
+
+        for s in samples {
+            if let Some(err) = s.error {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+                continue;
+            }
+            if first_pass_secs.is_none() && s.stream_id == 0 && s.iteration == 1 {
+                first_pass_secs = Some(s.elapsed_secs);
+            }
+            if let Some(prev) = first_rows {
+                if s.rows_returned != prev && row_mismatch.is_none() {
+                    row_mismatch = Some(format!(
+                        "cross-stream row count mismatch: stream 0/first={prev}, stream {}={}",
+                        s.stream_id, s.rows_returned
+                    ));
+                }
+            } else {
+                first_rows = Some(s.rows_returned);
+            }
+            if result_sha256.is_none() && s.result_sha256.is_some() {
+                result_sha256 = s.result_sha256;
+            }
+            runs_secs.push(s.elapsed_secs);
+            stream_timings.push(StreamTiming {
+                stream_id: s.stream_id,
+                iteration: s.iteration,
+                elapsed_secs: s.elapsed_secs,
+            });
+        }
+
+        if let Some(err) = first_err {
+            println!("  Q{display_idx:<2} ERROR (multistream): {err}");
+            records.push(QueryRecord {
+                index: *display_idx,
+                category,
+                cold_secs: 0.0,
+                hot_min_secs: 0.0,
+                hot_median_secs: 0.0,
+                hot_max_secs: None,
+                runs_secs,
+                stream_timings,
+                rows_returned: first_rows.unwrap_or(0),
+                result_sha256,
+                verified: None,
+                verification_error: None,
+                error: Some(err),
+            });
+            continue;
+        }
+
+        let cold = first_pass_secs
+            .or_else(|| runs_secs.first().copied())
+            .unwrap_or(0.0);
+        let hot_min = runs_secs.iter().copied().reduce(f64::min).unwrap_or(cold);
+        let hot_max = runs_secs.iter().copied().reduce(f64::max).unwrap_or(cold);
+        let hot_median = median(&runs_secs);
+        let rows_returned = first_rows.unwrap_or(0);
+        let (mut verified, mut verification_error) =
+            verify_query_result(rows_returned, result_sha256.as_deref(), exp);
+        if let Some(msg) = row_mismatch {
+            verified = Some(false);
+            verification_error = Some(match verification_error {
+                Some(existing) => format!("{existing}; {msg}"),
+                None => msg,
+            });
+        }
+        let verify_suffix = match verified {
+            Some(true) => "  [ok]".to_string(),
+            Some(false) => format!(
+                "  [VERIFY FAIL: {}]",
+                verification_error.as_deref().unwrap_or("mismatch")
+            ),
+            None => String::new(),
+        };
+        println!(
+            "  Q{display_idx:<2}  min={hot_min:7.4}s  med={hot_median:7.4}s  max={hot_max:7.4}s  rows={rows_returned}  (n={}){verify_suffix}",
+            runs_secs.len()
+        );
+        records.push(QueryRecord {
+            index: *display_idx,
+            category,
+            cold_secs: cold,
+            hot_min_secs: hot_min,
+            hot_median_secs: hot_median,
+            hot_max_secs: Some(hot_max),
+            runs_secs,
+            stream_timings,
+            rows_returned,
+            result_sha256,
+            verified,
+            verification_error,
+            error: None,
+        });
+    }
+
+    let qps = if wall_secs > 0.0 {
+        let ok_u32 = u32::try_from(total_ok_execs).unwrap_or(u32::MAX);
+        f64::from(ok_u32) / wall_secs
+    } else {
+        0.0
+    };
+    let streams_per_hour = if total_err_execs == 0 && wall_secs > 0.0 {
+        let total_streams = u32::try_from(eff.concurrency.saturating_mul(eff.runs)).unwrap_or(0);
+        Some(f64::from(total_streams) * 3600.0 / wall_secs)
+    } else {
+        None
+    };
+
+    // Fetch row_count after measured throughput loop finishes.
+    let row_count = if suite.setup.row_count_sql.is_empty() {
+        None
+    } else {
+        let conn = open_db_connection(endpoint, db_path_str, 0)?;
+        let rc = query_row_count(&conn, &suite.setup.row_count_sql)?;
+        conn.close().map_err(|e| e.to_string())?;
+        Some(rc)
+    };
+
+    Ok(MultiStreamOutcome {
+        records,
+        row_count,
+        wall_secs,
+        queries_per_sec: qps,
+        streams_per_hour,
+    })
 }
 
 fn query_row_count(conn: &Connection, sql: &str) -> Result<u64, String> {
@@ -2409,10 +3241,12 @@ fn run_engine(
     println!("\n=== Engine: {label} ({hyperd_version}) ===");
     println!("    binary: {}", hyperd_path.display());
     println!(
-        "    transport: {}, cold_mode: {}, compression: {}, warmup: {}, runs: {}, timeout: {}",
+        "    transport: {}, cold_mode: {}, compression: {}, concurrency: {}, order: {}, warmup: {}, runs: {}, timeout: {}",
         transport_as_str(eff.transport),
         eff.cold_mode.as_str(),
         compression_str,
+        eff.concurrency,
+        eff.stream_order.as_str(),
         eff.warmup_runs,
         eff.runs,
         if eff.timeout_secs == 0 {
@@ -2437,78 +3271,108 @@ fn run_engine(
     let db_size_bytes = fs::metadata(&db_path_norm).map_or(0, |m| m.len());
     let mut records = Vec::with_capacity(selected_queries.len());
     let row_count: Option<u64>;
+    let mut throughput_wall_secs: Option<f64> = None;
+    let mut queries_per_sec: Option<f64> = None;
+    let mut streams_per_hour: Option<f64> = None;
 
-    match eff.cold_mode {
-        ColdMode::None => {
-            println!("    db size: {:.1} MB", bytes_to_mib(db_size_bytes));
-            let hyper =
-                HyperProcess::new(Some(hyperd_path), Some(&params)).map_err(|e| e.to_string())?;
-            let endpoint = endpoint_of(&hyper)?;
-            let conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
-            for (display_idx, sql) in selected_queries {
-                let category = suite
-                    .queries
-                    .categories
-                    .get(&display_idx.to_string())
-                    .map(|s| s.trim().to_string());
-                records.push(execute_single_query(
-                    &conn,
-                    *display_idx,
-                    category,
-                    sql,
-                    eff.warmup_runs,
-                    eff.runs,
-                ));
-            }
-            // Fetch row_count AFTER the query loop so it never warms the first query.
-            row_count = if suite.setup.row_count_sql.is_empty() {
-                None
-            } else {
-                Some(query_row_count(&conn, &suite.setup.row_count_sql)?)
-            };
-            conn.close().map_err(|e| e.to_string())?;
-        }
-        ColdMode::Restart => {
-            println!(
-                "    db size: {:.1} MB (fresh hyperd per query)",
-                bytes_to_mib(db_size_bytes)
-            );
-            for (display_idx, sql) in selected_queries {
+    if eff.concurrency > 1 && !selected_queries.is_empty() {
+        println!(
+            "    db size: {:.1} MB (multi-stream throughput: {} streams, order={})",
+            bytes_to_mib(db_size_bytes),
+            eff.concurrency,
+            eff.stream_order.as_str()
+        );
+        let hyper =
+            HyperProcess::new(Some(hyperd_path), Some(&params)).map_err(|e| e.to_string())?;
+        let endpoint = endpoint_of(&hyper)?;
+        let ms = run_engine_multistream(&endpoint, db_path_str, suite, eff, selected_queries)?;
+        records = ms.records;
+        row_count = ms.row_count;
+        throughput_wall_secs = Some(ms.wall_secs);
+        queries_per_sec = Some(ms.queries_per_sec);
+        streams_per_hour = ms.streams_per_hour;
+    } else {
+        match eff.cold_mode {
+            ColdMode::None => {
+                println!("    db size: {:.1} MB", bytes_to_mib(db_size_bytes));
                 let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
                     .map_err(|e| e.to_string())?;
                 let endpoint = endpoint_of(&hyper)?;
                 let conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
-                let category = suite
-                    .queries
-                    .categories
-                    .get(&display_idx.to_string())
-                    .map(|s| s.trim().to_string());
-                records.push(execute_single_query(
-                    &conn,
-                    *display_idx,
-                    category,
-                    sql,
-                    eff.warmup_runs,
-                    eff.runs,
-                ));
+                for (display_idx, sql) in selected_queries {
+                    let category = suite
+                        .queries
+                        .categories
+                        .get(&display_idx.to_string())
+                        .map(|s| s.trim().to_string());
+                    let exp = suite.queries.expected.get(&display_idx.to_string());
+                    let hm = resolved_query_hash_mode(eff, exp);
+                    records.push(execute_single_query(
+                        &conn,
+                        *display_idx,
+                        category,
+                        sql,
+                        eff.warmup_runs,
+                        eff.runs,
+                        hm,
+                        exp,
+                    ));
+                }
+                // Fetch row_count AFTER the query loop so it never warms the first query.
+                row_count = if suite.setup.row_count_sql.is_empty() {
+                    None
+                } else {
+                    Some(query_row_count(&conn, &suite.setup.row_count_sql)?)
+                };
                 conn.close().map_err(|e| e.to_string())?;
-                drop(hyper);
             }
-            row_count = if suite.setup.row_count_sql.is_empty() {
-                None
-            } else {
-                let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
-                    .map_err(|e| e.to_string())?;
-                let endpoint = endpoint_of(&hyper)?;
-                let conn = open_db_connection(&endpoint, db_path_str, 0)?;
-                let rc = query_row_count(&conn, &suite.setup.row_count_sql)?;
-                conn.close().map_err(|e| e.to_string())?;
-                Some(rc)
-            };
+            ColdMode::Restart => {
+                println!(
+                    "    db size: {:.1} MB (fresh hyperd per query)",
+                    bytes_to_mib(db_size_bytes)
+                );
+                for (display_idx, sql) in selected_queries {
+                    let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
+                        .map_err(|e| e.to_string())?;
+                    let endpoint = endpoint_of(&hyper)?;
+                    let conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
+                    let category = suite
+                        .queries
+                        .categories
+                        .get(&display_idx.to_string())
+                        .map(|s| s.trim().to_string());
+                    let exp = suite.queries.expected.get(&display_idx.to_string());
+                    let hm = resolved_query_hash_mode(eff, exp);
+                    records.push(execute_single_query(
+                        &conn,
+                        *display_idx,
+                        category,
+                        sql,
+                        eff.warmup_runs,
+                        eff.runs,
+                        hm,
+                        exp,
+                    ));
+                    conn.close().map_err(|e| e.to_string())?;
+                    drop(hyper);
+                }
+                row_count = if suite.setup.row_count_sql.is_empty() {
+                    None
+                } else {
+                    let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
+                        .map_err(|e| e.to_string())?;
+                    let endpoint = endpoint_of(&hyper)?;
+                    let conn = open_db_connection(&endpoint, db_path_str, 0)?;
+                    let rc = query_row_count(&conn, &suite.setup.row_count_sql)?;
+                    conn.close().map_err(|e| e.to_string())?;
+                    Some(rc)
+                };
+            }
         }
     }
 
     let ok_recs: Vec<&QueryRecord> = records.iter().filter(|q| q.error.is_none()).collect();
+    let verify_failed = records.iter().filter(|q| q.verified == Some(false)).count();
     let total_cold: f64 = ok_recs.iter().map(|q| q.cold_secs).sum();
     let total_hot_min: f64 = ok_recs.iter().map(|q| q.hot_min_secs).sum();
     let total_hot_med: f64 = ok_recs.iter().map(|q| q.hot_median_secs).sum();
@@ -2520,19 +3384,39 @@ fn run_engine(
         geomean_hot_min_secs: geomean(&hot_mins),
         passed: ok_recs.len(),
         failed: records.len() - ok_recs.len(),
+        verify_failed,
+        throughput_wall_secs,
+        queries_per_sec,
+        streams_per_hour,
     };
     if !records.is_empty() {
         let rows_label =
             row_count.map_or_else(|| "unknown rows".to_string(), |n| format!("{n} rows"));
-        println!(
-            "  TOTAL ({rows_label}): cold={:.3}s  hot_min={:.3}s  hot_med={:.3}s  geomean={:.4}s  (ok={}, err={})",
-            summary.total_cold_secs,
-            summary.total_hot_min_secs,
-            summary.total_hot_median_secs,
-            summary.geomean_hot_min_secs,
-            summary.passed,
-            summary.failed
-        );
+        let verify_label = if verify_failed > 0 {
+            format!(", verify_fail={verify_failed}")
+        } else {
+            String::new()
+        };
+        if let (Some(wall), Some(qps)) = (throughput_wall_secs, queries_per_sec) {
+            let sph_str = streams_per_hour.map_or_else(|| "—".to_string(), |v| format!("{v:.1}"));
+            println!(
+                "  THROUGHPUT (concurrency={}, order={}, wall={wall:.3}s): QPS={qps:.2}  streams/hr={sph_str}  ({rows_label}, ok={}, err={}{verify_label})",
+                eff.concurrency,
+                eff.stream_order.as_str(),
+                summary.passed,
+                summary.failed
+            );
+        } else {
+            println!(
+                "  TOTAL ({rows_label}): cold={:.3}s  hot_min={:.3}s  hot_med={:.3}s  geomean={:.4}s  (ok={}, err={}{verify_label})",
+                summary.total_cold_secs,
+                summary.total_hot_min_secs,
+                summary.total_hot_median_secs,
+                summary.geomean_hot_min_secs,
+                summary.passed,
+                summary.failed
+            );
+        }
     }
 
     Ok(RunRecord {
@@ -2562,6 +3446,8 @@ fn run_engine(
         hyperd_params: eff.hyperd_params.clone(),
         warmup_runs: eff.warmup_runs,
         runs_per_query: eff.runs,
+        concurrency: eff.concurrency,
+        stream_order: eff.stream_order.as_str().to_string(),
         timeout_secs: eff.timeout_secs,
         load_secs,
         queries: records,
@@ -2611,14 +3497,20 @@ fn build_run_row(rec: &RunRecord) -> Result<RunRow, String> {
         compression: rec.compression.clone(),
         warmup_runs: rec.warmup_runs,
         runs_per_query: rec.runs_per_query,
+        concurrency: rec.concurrency,
+        stream_order: rec.stream_order.clone(),
         timeout_secs: rec.timeout_secs,
         load_secs: rec.load_secs,
+        throughput_wall_secs: rec.summary.throughput_wall_secs,
+        queries_per_sec: rec.summary.queries_per_sec,
+        streams_per_hour: rec.summary.streams_per_hour,
         total_cold_secs: rec.summary.total_cold_secs,
         total_hot_min_secs: rec.summary.total_hot_min_secs,
         total_hot_median_secs: rec.summary.total_hot_median_secs,
         geomean_hot_min_secs: rec.summary.geomean_hot_min_secs,
         passed: rec.summary.passed,
         failed: rec.summary.failed,
+        verify_failed: rec.summary.verify_failed,
         hyperd_params_json,
     })
 }
@@ -2658,6 +3550,9 @@ fn build_query_result_rows(rec: &RunRecord) -> Vec<QueryResultRow> {
             hot_median_secs: q.hot_median_secs,
             hot_max_secs: derived_hot_max(q),
             rows_returned: q.rows_returned,
+            result_sha256: q.result_sha256.clone(),
+            verified: q.verified,
+            verification_error: q.verification_error.clone(),
             error: q.error.clone(),
         })
         .collect()
@@ -2667,20 +3562,40 @@ fn build_query_iteration_rows(rec: &RunRecord) -> Vec<QueryIterationRow> {
     let mut rows = Vec::new();
     for q in &rec.queries {
         let query_label = format!("Q{}", q.index);
-        for (idx, &elapsed) in q.runs_secs.iter().enumerate() {
-            rows.push(QueryIterationRow {
-                run_id: rec.run_id.clone(),
-                batch_id: rec.batch_id.clone(),
-                suite: rec.suite.clone(),
-                label: rec.label.clone(),
-                hyperd_version: rec.hyperd_version.clone(),
-                query_index: q.index,
-                query_label: query_label.clone(),
-                query_category: q.category.clone(),
-                iteration: idx + 1,
-                is_cold: idx == 0,
-                elapsed_secs: elapsed,
-            });
+        if q.stream_timings.is_empty() {
+            for (idx, &elapsed) in q.runs_secs.iter().enumerate() {
+                rows.push(QueryIterationRow {
+                    run_id: rec.run_id.clone(),
+                    batch_id: rec.batch_id.clone(),
+                    suite: rec.suite.clone(),
+                    label: rec.label.clone(),
+                    hyperd_version: rec.hyperd_version.clone(),
+                    query_index: q.index,
+                    query_label: query_label.clone(),
+                    query_category: q.category.clone(),
+                    stream_id: 0,
+                    iteration: idx + 1,
+                    is_cold: idx == 0,
+                    elapsed_secs: elapsed,
+                });
+            }
+        } else {
+            for st in &q.stream_timings {
+                rows.push(QueryIterationRow {
+                    run_id: rec.run_id.clone(),
+                    batch_id: rec.batch_id.clone(),
+                    suite: rec.suite.clone(),
+                    label: rec.label.clone(),
+                    hyperd_version: rec.hyperd_version.clone(),
+                    query_index: q.index,
+                    query_label: query_label.clone(),
+                    query_category: q.category.clone(),
+                    stream_id: st.stream_id,
+                    iteration: st.iteration,
+                    is_cold: st.iteration == 1,
+                    elapsed_secs: st.elapsed_secs,
+                });
+            }
         }
     }
     rows
@@ -2956,6 +3871,16 @@ fn format_single_summary_markdown(rec: &RunRecord) -> String {
     if let Some(load_secs) = rec.load_secs {
         let _ = writeln!(out, "| **LOAD** | **{load_secs:.3}** | — | — | — |");
     }
+    if let (Some(wall), Some(qps)) = (
+        rec.summary.throughput_wall_secs,
+        rec.summary.queries_per_sec,
+    ) {
+        let _ = writeln!(
+            out,
+            "| **THROUGHPUT WALL (s)** | **{wall:.3}** | — | — | — |"
+        );
+        let _ = writeln!(out, "| **QPS (queries/s)** | **{qps:.2}** | — | — | — |");
+    }
     if !rec.queries.is_empty() {
         let _ = writeln!(
             out,
@@ -3074,6 +3999,71 @@ fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRecord]) -> St
                 }
                 (_, Some(v)) => {
                     let _ = write!(out, " **{v:.3}** | — |");
+                }
+                _ => out.push_str(" — | — |"),
+            }
+        }
+        out.push('\n');
+    }
+
+    if baseline.summary.throughput_wall_secs.is_some()
+        || others
+            .iter()
+            .any(|o| o.summary.throughput_wall_secs.is_some())
+    {
+        let b_cell = baseline
+            .summary
+            .throughput_wall_secs
+            .map_or_else(|| "—".to_string(), |v| format!("**{v:.3}**"));
+        let _ = write!(out, "| **THROUGHPUT WALL (s)** | {b_cell} |");
+        for o in others {
+            match (
+                baseline.summary.throughput_wall_secs,
+                o.summary.throughput_wall_secs,
+            ) {
+                (Some(b), Some(v)) if b > 0.0 => {
+                    let pct = (v - b) / b * 100.0;
+                    let marker = if pct >= 5.0 {
+                        " (slower)"
+                    } else if pct <= -5.0 {
+                        " (faster)"
+                    } else {
+                        ""
+                    };
+                    let _ = write!(out, " **{v:.3}** | **{pct:+.1}%{marker}** |");
+                }
+                (_, Some(v)) => {
+                    let _ = write!(out, " **{v:.3}** | — |");
+                }
+                _ => out.push_str(" — | — |"),
+            }
+        }
+        out.push('\n');
+    }
+
+    if baseline.summary.queries_per_sec.is_some()
+        || others.iter().any(|o| o.summary.queries_per_sec.is_some())
+    {
+        let b_cell = baseline
+            .summary
+            .queries_per_sec
+            .map_or_else(|| "—".to_string(), |v| format!("**{v:.2}**"));
+        let _ = write!(out, "| **QPS (queries/s)** | {b_cell} |");
+        for o in others {
+            match (baseline.summary.queries_per_sec, o.summary.queries_per_sec) {
+                (Some(b), Some(v)) if b > 0.0 => {
+                    let pct = (v - b) / b * 100.0;
+                    let marker = if pct >= 5.0 {
+                        " (faster)"
+                    } else if pct <= -5.0 {
+                        " (slower)"
+                    } else {
+                        ""
+                    };
+                    let _ = write!(out, " **{v:.2}** | **{pct:+.1}%{marker}** |");
+                }
+                (_, Some(v)) => {
+                    let _ = write!(out, " **{v:.2}** | — |");
                 }
                 _ => out.push_str(" — | — |"),
             }
@@ -3243,6 +4233,15 @@ fn print_comparison(
                 o.cold_mode
             );
         }
+        if o.concurrency != baseline.concurrency {
+            eprintln!(
+                "WARNING: concurrency mismatch: {}={} vs {}={}",
+                first_line(&baseline.label),
+                baseline.concurrency,
+                first_line(&o.label),
+                o.concurrency
+            );
+        }
         if o.compression != "existing"
             && baseline.compression != "existing"
             && o.compression != baseline.compression
@@ -3287,16 +4286,27 @@ fn print_comparison(
             if let Some(oq) = o.queries.iter().find(|q| q.index == bq.index)
                 && bq.error.is_none()
                 && oq.error.is_none()
-                && oq.rows_returned != bq.rows_returned
             {
-                eprintln!(
-                    "WARNING: Q{} row count mismatch: {}={} vs {}={}",
-                    bq.index,
-                    first_line(&baseline.label),
-                    bq.rows_returned,
-                    first_line(&o.label),
-                    oq.rows_returned
-                );
+                if oq.rows_returned != bq.rows_returned {
+                    eprintln!(
+                        "WARNING: Q{} row count mismatch: {}={} vs {}={}",
+                        bq.index,
+                        first_line(&baseline.label),
+                        bq.rows_returned,
+                        first_line(&o.label),
+                        oq.rows_returned
+                    );
+                }
+                if let (Some(bh), Some(oh)) = (&bq.result_sha256, &oq.result_sha256)
+                    && !bh.eq_ignore_ascii_case(oh)
+                {
+                    eprintln!(
+                        "WARNING: Q{} result SHA-256 mismatch: {}={bh} vs {}={oh}",
+                        bq.index,
+                        first_line(&baseline.label),
+                        first_line(&o.label)
+                    );
+                }
             }
         }
     }
@@ -3381,6 +4391,41 @@ fn resolve_effective_config(
     if cli.db_override.is_some() {
         unofficial_reasons.push("CLI --db override".to_string());
     }
+    let concurrency = cli
+        .concurrency_override
+        .unwrap_or(suite.queries.concurrency);
+    if concurrency == 0 {
+        return Err("concurrency must be >= 1".to_string());
+    }
+    if concurrency > 1 && cold_mode == ColdMode::Restart {
+        return Err("--concurrency > 1 cannot be combined with --cold-mode restart".to_string());
+    }
+    if cli
+        .concurrency_override
+        .is_some_and(|c| c != suite.queries.concurrency)
+    {
+        unofficial_reasons.push("CLI --concurrency override".to_string());
+    }
+    let stream_order = if let Some(order) = cli.stream_order_override {
+        order
+    } else if let Some(s) = &suite.queries.stream_order {
+        StreamOrder::parse(s)?
+    } else if concurrency > 1 {
+        StreamOrder::Rotated
+    } else {
+        StreamOrder::Sequential
+    };
+    let stream_seed = cli
+        .stream_seed_override
+        .or(suite.queries.stream_seed)
+        .unwrap_or(42);
+    let hash_mode = if let Some(hm) = cli.verify_mode_override {
+        hm
+    } else if let Some(s) = &suite.queries.hash_mode {
+        HashMode::parse(s)?
+    } else {
+        HashMode::Unordered
+    };
 
     Ok(EffectiveRunConfig {
         suite_dir,
@@ -3396,6 +4441,12 @@ fn resolve_effective_config(
         index_base: suite.queries.index_base,
         warmup_runs: cli.warmup_override.unwrap_or(suite.queries.warmup_runs),
         runs: cli.runs_override.unwrap_or(suite.queries.runs),
+        concurrency,
+        stream_order,
+        stream_seed,
+        verify: cli.verify,
+        hash_mode,
+        strict_verify: cli.strict_verify,
         timeout_secs: cli.timeout_override.unwrap_or(suite.queries.timeout_secs),
         benchmark_load: !cli.skip_load && (cli.bench_load || suite.setup.benchmark_load),
         official_effective: unofficial_reasons.is_empty(),
@@ -3493,6 +4544,16 @@ fn load_selected_queries(
         {
             return Err(format!(
                 "[queries.categories] key {num} out of bounds ({}..={max_query_num})",
+                eff.index_base
+            ));
+        }
+    }
+    for k in suite.queries.expected.keys() {
+        if let Ok(num) = k.parse::<usize>()
+            && num > max_query_num
+        {
+            return Err(format!(
+                "[queries.expected] key {num} out of bounds ({}..={max_query_num})",
                 eff.index_base
             ));
         }
@@ -3835,6 +4896,13 @@ fn run_main() -> Result<(), String> {
             results.len()
         ));
     }
+    let total_verify_failed: usize = results.iter().map(|r| r.summary.verify_failed).sum();
+    if total_verify_failed > 0 && eff.strict_verify {
+        return Err(format!(
+            "{total_verify_failed} query verification check(s) failed across {} engine(s)",
+            results.len()
+        ));
+    }
     Ok(())
 }
 
@@ -4072,6 +5140,8 @@ inline = ["SELECT 1"]
             hyperd_params: BTreeMap::from([("k".to_string(), "v".to_string())]),
             warmup_runs: 0,
             runs_per_query: 2,
+            concurrency: 1,
+            stream_order: "sequential".to_string(),
             timeout_secs: 0,
             load_secs: Some(0.25),
             queries: vec![QueryRecord {
@@ -4082,7 +5152,11 @@ inline = ["SELECT 1"]
                 hot_median_secs: 0.15,
                 hot_max_secs: Some(0.2),
                 runs_secs: vec![0.3, 0.1, 0.2],
+                stream_timings: Vec::new(),
                 rows_returned: 1,
+                result_sha256: Some("0".repeat(64)),
+                verified: Some(true),
+                verification_error: None,
                 error: None,
             }],
             summary: SummaryStats {
@@ -4092,6 +5166,10 @@ inline = ["SELECT 1"]
                 geomean_hot_min_secs: 0.1,
                 passed: 1,
                 failed: 0,
+                verify_failed: 0,
+                throughput_wall_secs: None,
+                queries_per_sec: None,
+                streams_per_hour: None,
             },
         };
 
@@ -4127,5 +5205,112 @@ inline = ["SELECT 1"]
         // Rebuild is idempotent.
         let counts = rebuild_history_tables(dir).expect("rebuild");
         assert_eq!(counts, (2, 2, 5));
+    }
+
+    #[test]
+    fn permute_indices_covers_all_modes() {
+        assert_eq!(
+            permute_indices(5, 2, 4, StreamOrder::Sequential, 42),
+            vec![0, 1, 2, 3, 4]
+        );
+        let r0 = permute_indices(6, 0, 3, StreamOrder::Rotated, 42);
+        let r1 = permute_indices(6, 1, 3, StreamOrder::Rotated, 42);
+        let r2 = permute_indices(6, 2, 3, StreamOrder::Rotated, 42);
+        assert_eq!(r0, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(r1, vec![2, 3, 4, 5, 0, 1]);
+        assert_eq!(r2, vec![4, 5, 0, 1, 2, 3]);
+
+        let s0a = permute_indices(10, 0, 4, StreamOrder::Shuffled, 99);
+        let s0b = permute_indices(10, 0, 4, StreamOrder::Shuffled, 99);
+        let s1 = permute_indices(10, 1, 4, StreamOrder::Shuffled, 99);
+        assert_eq!(s0a, s0b);
+        assert_ne!(s0a, s1);
+        let mut sorted = s1;
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn result_hasher_ordered_vs_unordered() {
+        let mut u1 = ResultHasher::new(HashMode::Unordered);
+        u1.update_cells(&[Some(b"a"), None]);
+        u1.update_cells(&[Some(b"b"), Some(b"2")]);
+
+        let mut u2 = ResultHasher::new(HashMode::Unordered);
+        u2.update_cells(&[Some(b"b"), Some(b"2")]);
+        u2.update_cells(&[Some(b"a"), None]);
+        assert_eq!(u1.finish(), u2.finish());
+
+        // Duplicates are preserved (not XOR-canceled).
+        let mut dup = ResultHasher::new(HashMode::Unordered);
+        dup.update_cells(&[Some(b"x")]);
+        dup.update_cells(&[Some(b"x")]);
+        let empty = ResultHasher::new(HashMode::Unordered);
+        assert_ne!(dup.finish(), empty.finish());
+
+        let mut o1 = ResultHasher::new(HashMode::Ordered);
+        o1.update_cells(&[Some(b"a")]);
+        o1.update_cells(&[Some(b"b")]);
+        let mut o2 = ResultHasher::new(HashMode::Ordered);
+        o2.update_cells(&[Some(b"b")]);
+        o2.update_cells(&[Some(b"a")]);
+        assert_ne!(o1.finish(), o2.finish());
+    }
+
+    #[test]
+    fn verify_query_result_checks_rows_and_sha256() {
+        assert_eq!(verify_query_result(5, None, None), (None, None));
+        let hex = "a".repeat(64);
+        let upper = "A".repeat(64);
+        let exp = QueryExpectation {
+            rows: Some(5),
+            sha256: upper,
+            hash_mode: None,
+        };
+        assert_eq!(
+            verify_query_result(5, Some(&hex), Some(&exp)),
+            (Some(true), None)
+        );
+        let (ok, err) = verify_query_result(4, Some(&hex), Some(&exp));
+        assert_eq!(ok, Some(false));
+        assert!(err.unwrap_or_default().contains("rows: expected 5, got 4"));
+        let bad_hex = "b".repeat(64);
+        let (ok, err) = verify_query_result(5, Some(&bad_hex), Some(&exp));
+        assert_eq!(ok, Some(false));
+        assert!(err.unwrap_or_default().contains("sha256:"));
+    }
+
+    #[test]
+    fn validate_suite_config_checks_multistream_and_expected() {
+        let make = |extra: &str| {
+            format!(
+                r#"
+[meta]
+suite = "ms-test"
+schema_version = 1
+[queries]
+index_base = 1
+inline = ["SELECT 1"]
+{extra}
+"#
+            )
+        };
+        let valid_sha = "a".repeat(64);
+        let ok: SuiteConfig = toml::from_str(&make(&format!(
+            "concurrency = 4\nstream_order = \"shuffled\"\nhash_mode = \"unordered\"\n[queries.expected.\"1\"]\nrows = 1\nsha256 = \"{valid_sha}\"\nhash_mode = \"ordered\""
+        )))
+        .expect("valid toml");
+        assert!(validate_suite_config(&ok).is_ok());
+
+        let zero_conc: SuiteConfig = toml::from_str(&make("concurrency = 0")).expect("toml");
+        assert!(validate_suite_config(&zero_conc).is_err());
+
+        let bad_sha: SuiteConfig =
+            toml::from_str(&make("[queries.expected.\"1\"]\nsha256 = \"abcd\"")).expect("toml");
+        assert!(validate_suite_config(&bad_sha).is_err());
+
+        let bad_hm: SuiteConfig =
+            toml::from_str(&make("[queries.expected.\"1\"]\nhash_mode = \"bogus\"")).expect("toml");
+        assert!(validate_suite_config(&bad_hm).is_err());
     }
 }
