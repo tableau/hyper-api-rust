@@ -24,7 +24,7 @@
 //! Run the in-repo synthetic sample suite:
 //! ```bash
 //! cargo run --release -p hyperdb-api --example bench_runner -- \
-//!   --config hyperdb-api/benches/suites/sample/suite.toml
+//!   --config hyperdb-api/benches/bench_runner/suites/sample/suite.toml
 //! ```
 //!
 //! Setup/download an external suite once (clean split from running):

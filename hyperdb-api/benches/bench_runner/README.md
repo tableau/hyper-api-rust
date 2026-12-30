@@ -6,7 +6,7 @@ Generic, config-driven SQL benchmark runner for `hyper-api-rust` (registered as 
 
 - **Suite-agnostic:** All benchmark specifics (setup SQL, query list, optional remote URLs, Hyper parameters, compression, query index base, categories, expected results) live in an external `suite.toml` passed via `--config <PATH>`.
 - **Offline by default:** No network requests happen unless `--download` is explicitly passed. Local files and pre-populated `<work-dir>/` folders run air-gapped.
-- **License isolation:** Third-party benchmark SQL and datasets stay outside this repository. Only the self-contained MIT/Apache-2.0 synthetic sample suite lives under `hyperdb-api/benches/suites/sample/`.
+- **License isolation:** Third-party benchmark SQL and datasets stay outside this repository. Only the self-contained MIT/Apache-2.0 synthetic sample suite lives under `hyperdb-api/benches/bench_runner/suites/sample/`.
 - **Zero public API coupling:** Implemented as an example binary using `hyperdb-api`'s public surface and existing workspace dev-dependencies (`toml`, `sha2`, `zip`, `sysinfo`).
 
 ## Quick Start
@@ -21,7 +21,7 @@ Run the built-in synthetic sample suite:
 
 ```bash
 ./target/release/examples/bench_runner \
-  --config hyperdb-api/benches/suites/sample/suite.toml
+  --config hyperdb-api/benches/bench_runner/suites/sample/suite.toml
 ```
 
 A/B compare two released `hyperd` versions (fetched from PyPI on demand and SHA-256 verified):
@@ -73,7 +73,7 @@ Starting from a folder containing `suite.toml`, `bench_runner` lazily populates 
 
 ## Suite Configuration (`suite.toml`)
 
-See [sample/suite.toml](../suites/sample/suite.toml) for a working example. All unknown TOML keys are rejected (`deny_unknown_fields`).
+See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unknown TOML keys are rejected (`deny_unknown_fields`).
 
 ### `[meta]`
 - `suite` (required), `schema_version` (required, must be `1`)

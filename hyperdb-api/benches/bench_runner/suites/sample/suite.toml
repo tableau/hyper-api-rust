@@ -6,7 +6,7 @@
 #
 # Run:
 #   cargo run --release -p hyperdb-api --example bench_runner -- \
-#     --config hyperdb-api/benches/suites/sample/suite.toml
+#     --config hyperdb-api/benches/bench_runner/suites/sample/suite.toml
 
 [meta]
 suite = "sample"

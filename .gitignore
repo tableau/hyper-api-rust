@@ -42,10 +42,10 @@ hyperdb-api-node/npm/*/hyperd.exe
 
 # Local benchmark runner configs and generated suite artifacts
 hyperdb-api/benches/*.local.toml
-hyperdb-api/benches/suites/*/data/
-hyperdb-api/benches/suites/*/hyperd/
-hyperdb-api/benches/suites/*/runs/
-hyperdb-api/benches/suites/*/sql/
+hyperdb-api/benches/bench_runner/suites/*/data/
+hyperdb-api/benches/bench_runner/suites/*/hyperd/
+hyperdb-api/benches/bench_runner/suites/*/runs/
+hyperdb-api/benches/bench_runner/suites/*/sql/
 
 # OS cruft
 .DS_Store
