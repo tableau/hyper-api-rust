@@ -9,9 +9,10 @@
 //!
 //! Starting from a directory containing `suite.toml`, the runner lazily
 //! populates `<work-dir>/` (defaults to the config file's parent directory):
-//!   - `<work-dir>/sql/`  — downloaded remote SQL files (only with `--download`)
-//!   - `<work-dir>/data/` — downloaded datasets and the cached `.hyper` DB
-//!   - `<work-dir>/runs/` — persistent local run history JSONs + flat relational JSONL ledgers
+//!   - `<work-dir>/sql/`    — downloaded remote SQL files (only with `--download`)
+//!   - `<work-dir>/data/`   — downloaded datasets and the cached `.hyper` DB
+//!   - `<work-dir>/hyperd/` — cached `hyperd` releases fetched via `--hyperd-version` (`--download`)
+//!   - `<work-dir>/runs/`   — persistent local run history JSONs + flat relational JSONL ledgers
 //!     (`runs.jsonl`, `query_results.jsonl`, `query_iterations.jsonl`)
 //!
 //! Network fetches never happen unless `--download` is explicitly passed.
@@ -637,6 +638,15 @@ struct HyperdSpec {
 }
 
 #[derive(Debug, Clone)]
+enum EngineSpec {
+    Path(HyperdSpec),
+    Version {
+        label: Option<String>,
+        version: String,
+    },
+}
+
+#[derive(Debug, Clone)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "CLI flag struct mirrors independent boolean command-line options"
@@ -644,7 +654,7 @@ struct HyperdSpec {
 struct CliArgs {
     config: PathBuf,
     work_dir: Option<PathBuf>,
-    hyperds: Vec<HyperdSpec>,
+    hyperds: Vec<EngineSpec>,
     single_label: Option<String>,
     db_override: Option<PathBuf>,
     data_override: Option<PathBuf>,
@@ -689,6 +699,7 @@ struct CliArgs {
 )]
 struct EffectiveRunConfig {
     suite_dir: PathBuf,
+    work_dir: PathBuf,
     history_dir: PathBuf,
     sql_dir: PathBuf,
     data_dir: PathBuf,
@@ -740,6 +751,11 @@ WORKSPACE & SETUP OPTIONS:
 ENGINE OPTIONS:
   --hyperd [LABEL=]<PATH>   Path to hyperd binary (repeatable for A/B/C runs;
                             defaults to HYPERD_PATH or upward .hyperd/current/hyperd)
+  --hyperd-version [LABEL=]<VERSION>
+                            Resolve a released hyperd version from .hyperd/<VERSION>/
+                            or <work-dir>/hyperd/<VERSION>/, downloading the verified
+                            PyPI wheel on demand with --download (repeatable; mixes
+                            freely with --hyperd)
   --label <NAME>            Label for the run (when using a single --hyperd)
   --transport tcp|ipc       Override [hyper].transport
   --cold-mode none|restart  Override [hyper].cold_mode ('restart' spawns a fresh
@@ -917,7 +933,13 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--hyperd" => {
                 let v = args.next().ok_or("--hyperd requires a value")?;
-                hyperds.push(parse_hyperd_spec(&v));
+                hyperds.push(EngineSpec::Path(parse_hyperd_spec(&v)));
+            }
+            "--hyperd-version" => {
+                let v = args
+                    .next()
+                    .ok_or("--hyperd-version requires [LABEL=]<VERSION>")?;
+                hyperds.push(parse_hyperd_version_spec(&v)?);
             }
             "--label" => {
                 single_label = Some(args.next().ok_or("--label requires a value")?);
@@ -2213,6 +2235,281 @@ fn default_hyperd_spec() -> Result<HyperdSpec, String> {
         }
     }
     Err("could not locate hyperd; pass --hyperd <PATH> or set HYPERD_PATH".to_string())
+}
+
+fn validate_hyperd_version(version: &str) -> Result<(), String> {
+    let valid = !version.is_empty()
+        && version != "."
+        && version != ".."
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid hyperd version '{version}': expected alphanumeric, '.', '-', '_', or '+'"
+        ))
+    }
+}
+
+fn parse_hyperd_version_spec(raw: &str) -> Result<EngineSpec, String> {
+    if let Some((label, version)) = raw.split_once('=') {
+        if label.is_empty() || version.is_empty() {
+            return Err(format!(
+                "invalid --hyperd-version '{raw}' (expected [LABEL=]<VERSION>)"
+            ));
+        }
+        if label.contains('/') || label.contains('\\') {
+            return Err(format!(
+                "invalid label '{label}' in --hyperd-version '{raw}': must not contain path separators"
+            ));
+        }
+        validate_hyperd_version(version)?;
+        return Ok(EngineSpec::Version {
+            label: Some(label.to_string()),
+            version: version.to_string(),
+        });
+    }
+    validate_hyperd_version(raw)?;
+    Ok(EngineSpec::Version {
+        label: None,
+        version: raw.to_string(),
+    })
+}
+
+fn hyperd_executable_name() -> &'static str {
+    if cfg!(windows) {
+        "hyperd.exe"
+    } else {
+        "hyperd"
+    }
+}
+
+fn find_cached_hyperd_version(version: &str, work_dir: &Path) -> Option<PathBuf> {
+    let exe = hyperd_executable_name();
+    if let Ok(cwd) = env::current_dir() {
+        let mut dir = cwd.as_path();
+        loop {
+            let candidate = dir.join(".hyperd").join(version).join(exe);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent,
+                None => break,
+            }
+        }
+    }
+    let work_candidate = work_dir.join("hyperd").join(version).join(exe);
+    if work_candidate.is_file() {
+        return Some(work_candidate);
+    }
+    None
+}
+
+fn wheel_matches_platform(filename: &str, os: &str, arch: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    if !Path::new(&lower)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("whl"))
+    {
+        return false;
+    }
+    match (os, arch) {
+        ("macos", "aarch64") => lower.contains("macosx_") && lower.contains("arm64"),
+        ("macos", "x86_64") => lower.contains("macosx_") && lower.contains("x86_64"),
+        ("linux", "x86_64") => lower.contains("linux") && lower.contains("x86_64"),
+        ("linux", "aarch64") => lower.contains("linux") && lower.contains("aarch64"),
+        ("windows", "x86_64") => lower.contains("win_amd64"),
+        _ => false,
+    }
+}
+
+fn select_pypi_wheel_for_platform(
+    pypi_json: &str,
+    os: &str,
+    arch: &str,
+) -> Result<(String, String, String), String> {
+    let parsed: serde_json::Value = serde_json::from_str(pypi_json)
+        .map_err(|e| format!("failed to parse PyPI JSON response: {e}"))?;
+    let urls = parsed
+        .get("urls")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "PyPI JSON response missing 'urls' array".to_string())?;
+    for entry in urls {
+        let Some(filename) = entry.get("filename").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !wheel_matches_platform(filename, os, arch) {
+            continue;
+        }
+        let url = entry
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("PyPI entry for '{filename}' missing 'url'"))?;
+        let sha256 = entry
+            .get("digests")
+            .and_then(|d| d.get("sha256"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("PyPI entry for '{filename}' missing 'digests.sha256'"))?;
+        return Ok((filename.to_string(), url.to_string(), sha256.to_string()));
+    }
+    Err(format!(
+        "no matching wheel found on PyPI for platform {os}-{arch}"
+    ))
+}
+
+fn strip_hyper_wheel_prefix(path: &Path) -> Option<PathBuf> {
+    let mut comps = path.components();
+    let first = comps.next()?;
+    let (a, b) = if first.as_os_str() == "lib" || first.as_os_str() == "bin" {
+        (first, comps.next()?)
+    } else {
+        (comps.next()?, comps.next()?)
+    };
+    if (a.as_os_str() == "lib" || a.as_os_str() == "bin") && b.as_os_str() == "hyper" {
+        Some(comps.as_path().to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn extract_hyperd_wheel(whl_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = File::open(whl_path)
+        .map_err(|e| format!("failed to open wheel '{}': {e}", whl_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("failed to read wheel zip '{}': {e}", whl_path.display()))?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", dest_dir.display()))?;
+
+    let mut found_hyperd = false;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("failed to read zip entry {i}: {e}"))?;
+        let Some(enclosed) = entry.enclosed_name() else {
+            continue;
+        };
+        let Some(rel) = strip_hyper_wheel_prefix(&enclosed) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out_path = dest_dir.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("failed to create '{}': {e}", out_path.display()))?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+        }
+        let mut out = File::create(&out_path)
+            .map_err(|e| format!("failed to create '{}': {e}", out_path.display()))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("failed to extract '{}': {e}", out_path.display()))?;
+
+        let is_exe = rel
+            .file_name()
+            .is_some_and(|n| n == "hyperd" || n == "hyperd.exe");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(mode) = entry.unix_mode() {
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+            } else if is_exe {
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+            }
+        }
+        if is_exe {
+            found_hyperd = true;
+        }
+    }
+
+    if !found_hyperd {
+        return Err(format!(
+            "wheel '{}' did not contain a hyperd executable under lib/hyper or bin/hyper",
+            whl_path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_hyperd_version(
+    version: &str,
+    work_dir: &Path,
+    allow_download: bool,
+) -> Result<PathBuf, String> {
+    if let Some(cached) = find_cached_hyperd_version(version, work_dir) {
+        return Ok(cached);
+    }
+    let hyperd_root = work_dir.join("hyperd");
+    let dest_dir = hyperd_root.join(version);
+    if !allow_download {
+        return Err(format!(
+            "hyperd version '{version}' is not cached (checked .hyperd/{version}/ and {}).\n  Pass --download to fetch it from PyPI.",
+            dest_dir.display()
+        ));
+    }
+
+    let api_url = format!("https://pypi.org/pypi/tableauhyperapi/{version}/json");
+    println!("Fetching metadata: {api_url}");
+    let output = Command::new("curl")
+        .args(["-fsSL", &api_url])
+        .output()
+        .map_err(|e| format!("failed to run curl for '{api_url}': {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "failed to query PyPI for tableauhyperapi {version} (exit {}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    let json = String::from_utf8(output.stdout)
+        .map_err(|e| format!("non-UTF-8 PyPI JSON response for {version}: {e}"))?;
+    let (filename, wheel_url, sha256) =
+        select_pypi_wheel_for_platform(&json, env::consts::OS, env::consts::ARCH)?;
+
+    let dl_tmp = TempDir::new().map_err(|e| format!("failed to create download temp dir: {e}"))?;
+    let whl_path = dl_tmp.path().join(&filename);
+    download_file(&wheel_url, &whl_path, &sha256, "")?;
+
+    fs::create_dir_all(&hyperd_root)
+        .map_err(|e| format!("failed to create '{}': {e}", hyperd_root.display()))?;
+    let stage = TempDir::new_in(&hyperd_root).map_err(|e| {
+        format!(
+            "failed to create staging dir in '{}': {e}",
+            hyperd_root.display()
+        )
+    })?;
+    println!("Extracting hyperd {version} -> {}", dest_dir.display());
+    extract_hyperd_wheel(&whl_path, stage.path())?;
+
+    if dest_dir.exists() {
+        fs::remove_dir_all(&dest_dir)
+            .map_err(|e| format!("failed to replace '{}': {e}", dest_dir.display()))?;
+    }
+    let stage_path = stage.keep();
+    if let Err(e) = fs::rename(&stage_path, &dest_dir) {
+        let _ = fs::remove_dir_all(&stage_path);
+        return Err(format!(
+            "failed to move extracted hyperd into '{}': {e}",
+            dest_dir.display()
+        ));
+    }
+
+    let exe_path = dest_dir.join(hyperd_executable_name());
+    if !exe_path.is_file() {
+        return Err(format!(
+            "extracted hyperd binary missing at '{}'",
+            exe_path.display()
+        ));
+    }
+    Ok(exe_path)
 }
 
 fn machine_info(machine_id: Option<&str>) -> MachineInfo {
@@ -4429,6 +4726,7 @@ fn resolve_effective_config(
 
     Ok(EffectiveRunConfig {
         suite_dir,
+        work_dir,
         history_dir,
         sql_dir,
         data_dir,
@@ -4689,11 +4987,20 @@ fn run_main() -> Result<(), String> {
         vec![(label, s.path)]
     } else {
         let mut out = Vec::new();
-        for (i, s) in cli.hyperds.iter().enumerate() {
-            let p = resolve_hyperd_path(s)?;
-            let label = s
-                .label
-                .clone()
+        for (i, spec) in cli.hyperds.iter().enumerate() {
+            let (explicit_label, p, default_label) = match spec {
+                EngineSpec::Path(hs) => {
+                    let path = resolve_hyperd_path(hs)?;
+                    let fallback = format!("engine{i}_{}", detect_hyperd_version(&path));
+                    (hs.label.as_deref(), path, fallback)
+                }
+                EngineSpec::Version { label, version } => {
+                    let path = resolve_hyperd_version(version, &eff.work_dir, cli.download)?;
+                    (label.as_deref(), path, version.clone())
+                }
+            };
+            let label = explicit_label
+                .map(ToString::to_string)
                 .or_else(|| {
                     if cli.hyperds.len() == 1 {
                         cli.single_label.clone()
@@ -4701,7 +5008,7 @@ fn run_main() -> Result<(), String> {
                         None
                     }
                 })
-                .unwrap_or_else(|| format!("engine{i}_{}", detect_hyperd_version(&p)));
+                .unwrap_or(default_label);
             out.push((label, p));
         }
         out
@@ -5312,5 +5619,126 @@ inline = ["SELECT 1"]
         let bad_hm: SuiteConfig =
             toml::from_str(&make("[queries.expected.\"1\"]\nhash_mode = \"bogus\"")).expect("toml");
         assert!(validate_suite_config(&bad_hm).is_err());
+    }
+
+    #[test]
+    fn parse_hyperd_version_spec_handles_labels_and_rejects_traversal() {
+        match parse_hyperd_version_spec("0.0.26479").expect("bare version") {
+            EngineSpec::Version { label, version } => {
+                assert_eq!(label, None);
+                assert_eq!(version, "0.0.26479");
+            }
+            EngineSpec::Path(_) => panic!("expected Version variant"),
+        }
+        match parse_hyperd_version_spec("old=0.0.26479").expect("labeled version") {
+            EngineSpec::Version { label, version } => {
+                assert_eq!(label.as_deref(), Some("old"));
+                assert_eq!(version, "0.0.26479");
+            }
+            EngineSpec::Path(_) => panic!("expected Version variant"),
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../0.0.1",
+            "a/b",
+            "bad/lbl=0.0.1",
+            "lbl=",
+            "=0.0.1",
+        ] {
+            assert!(
+                parse_hyperd_version_spec(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_pypi_wheel_matches_all_five_platforms() {
+        let sample_json = r#"{
+            "urls": [
+                {
+                    "filename": "tableauhyperapi-0.0.26479-py3-none-macosx_13_0_arm64.whl",
+                    "url": "https://files.example/arm64.whl",
+                    "digests": { "sha256": "1111" }
+                },
+                {
+                    "filename": "tableauhyperapi-0.0.26479-py3-none-macosx_10_11_x86_64.whl",
+                    "url": "https://files.example/macos_x64.whl",
+                    "digests": { "sha256": "2222" }
+                },
+                {
+                    "filename": "tableauhyperapi-0.0.26479-py3-none-manylinux2014_x86_64.whl",
+                    "url": "https://files.example/linux_x64.whl",
+                    "digests": { "sha256": "3333" }
+                },
+                {
+                    "filename": "tableauhyperapi-0.0.26479-py3-none-manylinux2014_aarch64.whl",
+                    "url": "https://files.example/linux_arm64.whl",
+                    "digests": { "sha256": "4444" }
+                },
+                {
+                    "filename": "tableauhyperapi-0.0.26479-py3-none-win_amd64.whl",
+                    "url": "https://files.example/win_x64.whl",
+                    "digests": { "sha256": "5555" }
+                }
+            ]
+        }"#;
+        assert_eq!(
+            select_pypi_wheel_for_platform(sample_json, "macos", "aarch64")
+                .expect("macos-arm64")
+                .2,
+            "1111"
+        );
+        assert_eq!(
+            select_pypi_wheel_for_platform(sample_json, "macos", "x86_64")
+                .expect("macos-x64")
+                .2,
+            "2222"
+        );
+        assert_eq!(
+            select_pypi_wheel_for_platform(sample_json, "linux", "x86_64")
+                .expect("linux-x64")
+                .2,
+            "3333"
+        );
+        assert_eq!(
+            select_pypi_wheel_for_platform(sample_json, "linux", "aarch64")
+                .expect("linux-arm64")
+                .2,
+            "4444"
+        );
+        assert_eq!(
+            select_pypi_wheel_for_platform(sample_json, "windows", "x86_64")
+                .expect("win-x64")
+                .2,
+            "5555"
+        );
+        assert!(select_pypi_wheel_for_platform(sample_json, "freebsd", "x86_64").is_err());
+    }
+
+    #[test]
+    fn strip_hyper_wheel_prefix_matches_bin_and_lib_hyper() {
+        assert_eq!(
+            strip_hyper_wheel_prefix(Path::new("tableauhyperapi/bin/hyper/hyperd")),
+            Some(PathBuf::from("hyperd"))
+        );
+        assert_eq!(
+            strip_hyper_wheel_prefix(Path::new("tableauhyperapi/bin/hyper/sub/lib.so")),
+            Some(PathBuf::from("sub/lib.so"))
+        );
+        assert_eq!(
+            strip_hyper_wheel_prefix(Path::new("tableauhyperapi/lib/hyper/hyperd")),
+            Some(PathBuf::from("hyperd"))
+        );
+        assert_eq!(
+            strip_hyper_wheel_prefix(Path::new("bin/hyper/hyperd.exe")),
+            Some(PathBuf::from("hyperd.exe"))
+        );
+        assert_eq!(
+            strip_hyper_wheel_prefix(Path::new("tableauhyperapi/include/foo.hpp")),
+            None
+        );
     }
 }

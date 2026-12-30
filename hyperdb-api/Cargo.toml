@@ -71,6 +71,7 @@ sysinfo = { workspace = true }
 rcgen = "0.14"
 toml = { workspace = true }
 sha2 = { workspace = true }
+zip = { workspace = true }
 
 # B4 compile-time validation end-to-end integration tests
 [[test]]
