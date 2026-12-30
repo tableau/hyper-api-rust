@@ -5,29 +5,14 @@ name: ci
 # HEADs the pinned release's URLs.
 
 on:
-  # Pure-prose changes don't affect Rust compilation, lint output,
-  # advisory checks, or the publish dry-run. The paths-ignore lists
-  # below skip CI on docs-only PRs to avoid burning CI minutes. Note:
-  # `deny.toml` and `.cargo/audit.toml` are deliberately NOT in the
-  # ignore list — those files configure the security checks themselves
-  # and a typo would silently disable them. Keep the two lists in sync.
+  # Always run the workflow so the `ci-gate` summary job always reports a
+  # status — letting branch protection / rulesets require `ci-gate` instead of
+  # individual matrix jobs (which otherwise stick in "Waiting for status" on
+  # docs-only PRs). The `changes` job below skips the heavy jobs when only
+  # prose/docs files changed.
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE-*"
-      - "NOTICE"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
-  pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE-*"
-      - "NOTICE"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
+  pull_request: {}
   workflow_dispatch: {}
 
 # Cancel a PR's in-progress CI runs when a new push lands on the PR.
@@ -44,8 +29,73 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  changes:
+    # Fast path filter replacing workflow-level `paths-ignore`. Keeps the
+    # `ci-gate` summary job reporting `success` on docs-only PRs without
+    # burning CI minutes on the 12 Rust/Node/security jobs. Fails safe
+    # (`code=true`) whenever the diff range cannot be determined (e.g.
+    # workflow_dispatch, initial push, or force-push).
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "workflow_dispatch: running full CI"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            BASE="$PR_BASE"
+            HEAD="$PR_HEAD"
+          else
+            BASE="$PUSH_BEFORE"
+            HEAD="$PUSH_SHA"
+          fi
+          if [[ -z "$BASE" || "$BASE" == "0000000000000000000000000000000000000000" ]] \
+             || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "Cannot resolve base commit ($BASE): running full CI"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BASE" "$HEAD")
+          if [[ -z "$CHANGED" ]]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "No changed files (empty commit): skipping heavy CI"
+            exit 0
+          fi
+          CODE=false
+          while IFS= read -r path; do
+            case "$path" in
+              *.md|docs/*|LICENSE-*|NOTICE|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md)
+                ;;
+              *)
+                CODE=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE"
+
   fmt:
     name: rustfmt
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -79,6 +129,8 @@ jobs:
     # so only `#[cfg(target_os = "macos")]` blocks remain unlinted, a much
     # smaller surface than the Windows one.
     name: clippy (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -133,6 +185,8 @@ jobs:
     # Pinned deliberately: this job must fail when the floor is exceeded, which
     # is the signal to make raising it a conscious decision.
     name: msrv (1.88)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -174,6 +228,8 @@ jobs:
     # long before it could pass; it went green once the broken intra-doc links
     # in hyperdb-mcp and hyperdb-api-derive were fixed, so it is now wired up.
     name: doc
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -207,6 +263,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -292,6 +350,8 @@ jobs:
     # cross-platform napi compatibility is exercised by the per-platform
     # build matrix in npm-build-publish.yml when a release ships.
     name: hyperdb-api-node (build + smoke)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -342,6 +402,8 @@ jobs:
     # for aarch64-unknown-linux-gnu and runs the smoke test against the first
     # hyperd release that ships an aarch64 wheel; see the `test` job for why.
     name: hyperdb-api-node (build + smoke, linux-arm64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -397,6 +459,8 @@ jobs:
     #   hyperdb-compile-check: depends on hyperdb-api (not yet published).
     # All of the above are exercised end-to-end by release.yml at tag time.
     name: publish dry-run
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -424,6 +488,8 @@ jobs:
     # rules from deny.toml. Pairs with the `audit` job — `cargo-deny` and
     # `cargo-audit` have separate ignore mechanisms; both must agree.
     name: cargo-deny
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The cargo-deny-action image ships a pre-installed `stable` toolchain,
@@ -445,6 +511,8 @@ jobs:
     # Enforces the RustSec advisory ignore list in .cargo/audit.toml.
     # Fails on any unfixed advisory for a crate in the lockfile.
     name: cargo-audit
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -465,6 +533,8 @@ jobs:
     # in the npm platform packages, so a dependency under an unaccepted
     # license (about.toml) fails here rather than in the middle of a release.
     name: third-party licenses
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -491,6 +561,8 @@ jobs:
     # with Cargo.toml workspace version. Catches release-please PRs that
     # bump one but not the other.
     name: version consistency
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -542,3 +614,54 @@ jobs:
             printf '  - %s\n' "${OFFENDERS[@]}"
             exit 1
           fi
+
+  ci-gate:
+    # Always-run summary check for branch protection / rulesets.
+    # Succeeds when `changes` reports docs-only (`code != 'true'`), or when
+    # every required CI job succeeds on a code change. Fails on any failure,
+    # cancellation, or unexpected skip.
+    name: ci-gate
+    if: always()
+    needs:
+      - changes
+      - fmt
+      - clippy
+      - msrv
+      - doc
+      - test
+      - node-bindings
+      - node-bindings-arm
+      - publish-dry-run
+      - deny
+      - audit
+      - third-party-licenses
+      - version-consistency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate CI results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          RESULTS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes job ended with $CHANGES_RESULT"
+            exit 1
+          fi
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            echo "Docs-only or empty change; CI checks skipped and ci-gate passes."
+            exit 0
+          fi
+          FAILED=$(echo "$RESULTS_JSON" | jq -r '
+            to_entries[]
+            | select(.key != "changes" and .value.result != "success")
+            | "  - \(.key): \(.value.result)"
+          ')
+          if [[ -n "$FAILED" ]]; then
+            echo "::error::One or more CI jobs did not succeed:"
+            echo "$FAILED"
+            exit 1
+          fi
+          echo "All CI jobs succeeded."
