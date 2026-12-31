@@ -6,7 +6,7 @@ Generic, config-driven SQL benchmark runner for `hyper-api-rust` (registered as 
 
 - **Suite-agnostic:** All benchmark specifics (setup SQL, query list, optional remote URLs, Hyper parameters, compression, query index base, categories, expected results) live in an external `suite.toml` passed via `--config <PATH>`.
 - **Offline by default:** No network requests happen unless `--download` is explicitly passed. Local files and pre-populated `<work-dir>/` folders run air-gapped.
-- **License isolation:** Third-party benchmark SQL and datasets stay outside this repository. Only the self-contained MIT/Apache-2.0 synthetic sample suite lives under `hyperdb-api/benches/bench_runner/suites/sample/`.
+- **License isolation:** Third-party benchmark SQL and datasets stay outside this repository. Only the self-contained MIT/Apache-2.0 synthetic suites live under `hyperdb-api/benches/bench_runner/suites/` (`sample` and `measurements`).
 - **Zero public API coupling:** Implemented as an example binary using `hyperdb-api`'s public surface and existing workspace dev-dependencies (`toml`, `sha2`, `zip`, `sysinfo`).
 
 ## Quick Start
@@ -17,11 +17,15 @@ Build in release mode once:
 cargo build --release -p hyperdb-api --example bench_runner
 ```
 
-Run the built-in synthetic sample suite:
+Run the built-in synthetic sample suite (or `suites/measurements/suite.toml`, which mirrors the canonical `measurements` schema and query shapes from `benches/benchmark.rs` and `benches/benchmark_suite.rs`):
 
 ```bash
 ./target/release/examples/bench_runner \
   --config hyperdb-api/benches/bench_runner/suites/sample/suite.toml
+
+./target/release/examples/bench_runner \
+  --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml \
+  --rows 10000000
 ```
 
 A/B compare two released `hyperd` versions (fetched from PyPI on demand and SHA-256 verified):
