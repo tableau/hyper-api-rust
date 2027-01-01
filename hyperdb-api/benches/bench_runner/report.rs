@@ -55,7 +55,10 @@ pub(crate) fn list_runs(history_dir: &Path) {
         let (hot_min_str, geomean_str) = if r.queries.is_empty() {
             ("—".to_string(), "—".to_string())
         } else {
-            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+            )]
             let hot_min_s = r.summary.total_hot_min_ns as f64 / 1e9;
             (
                 format!("{hot_min_s:.3}s"),
@@ -83,7 +86,10 @@ pub(crate) fn format_single_summary_markdown(rec: &RunRecord) -> String {
         if q.error.is_some() {
             let _ = writeln!(out, "| Q{} | ERR | ERR | ERR | — |", q.index);
         } else {
-            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+            )]
             let _ = writeln!(
                 out,
                 "| Q{} | {:.4} | {:.4} | {:.4} | {} |",
@@ -109,7 +115,10 @@ pub(crate) fn format_single_summary_markdown(rec: &RunRecord) -> String {
         let _ = writeln!(out, "| **QPS (queries/s)** | **{qps:.2}** | — | — | — |");
     }
     if !rec.queries.is_empty() {
-        #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+        )]
         let _ = writeln!(
             out,
             "| **TOTAL** | **{:.3}** | **{:.3}** | **{:.3}** | {} ok / {} err |",
@@ -170,7 +179,10 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
         let base_cell = match bq {
             None => "—".to_string(),
             Some(q) if q.error.is_some() => "ERR".to_string(),
-            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+            )]
             Some(q) => format!("{:.4}", q.hot_min_ns as f64 / 1e9),
         };
         let _ = write!(out, "| Q{qid} | {base_cell} |");
@@ -181,7 +193,10 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                 None => out.push_str(" — | — |"),
                 Some(q) if q.error.is_some() => out.push_str(" ERR | — |"),
                 Some(q) => {
-                    #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+                    #[allow(
+                        clippy::cast_precision_loss,
+                        reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+                    )]
                     let delta_cell = if let Some(b) = bq
                         && b.error.is_none()
                         && b.hot_min_ns > 0
@@ -205,7 +220,10 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                     } else {
                         "—".to_string()
                     };
-                    #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+                    #[allow(
+                        clippy::cast_precision_loss,
+                        reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+                    )]
                     let _ = write!(out, " {:.4} | {delta_cell} |", q.hot_min_ns as f64 / 1e9);
                 }
             }
@@ -315,7 +333,10 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                 all_qids.len()
             )
         };
-        #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+        )]
         let base_total: f64 = baseline
             .queries
             .iter()
@@ -324,7 +345,10 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
             .sum();
         let _ = write!(out, "| **{total_label}** | **{base_total:.3}** |");
         for o in others {
-            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa"
+            )]
             let other_total: f64 = o
                 .queries
                 .iter()

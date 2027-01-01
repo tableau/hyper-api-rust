@@ -424,7 +424,10 @@ fn build_query_result_rows(rec: &RunRecord) -> Vec<QueryResultRow> {
             storage_access_bytes: q.query_stats.as_ref().and_then(|s| s.storage_access_bytes),
             storage_access_count: q.query_stats.as_ref().and_then(|s| s.storage_access_count),
             peak_memory_mb: q.query_stats.as_ref().and_then(|s| s.peak_memory_mb),
-            plan_cache_status: q.query_stats.as_ref().and_then(|s| s.plan_cache_status.clone()),
+            plan_cache_status: q
+                .query_stats
+                .as_ref()
+                .and_then(|s| s.plan_cache_status.clone()),
         })
         .collect()
 }

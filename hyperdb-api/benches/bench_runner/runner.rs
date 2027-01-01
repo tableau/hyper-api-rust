@@ -24,7 +24,9 @@ use crate::download::{
     detect_hyperd_version, hex_encode, path_for_hyperd, path_to_str, resolve_dataset_file,
     resolve_dataset_files,
 };
-use crate::history::{MachineInfo, QueryRecord, QueryStatsRecord, RunRecord, StreamTiming, SummaryStats};
+use crate::history::{
+    MachineInfo, QueryRecord, QueryStatsRecord, RunRecord, StreamTiming, SummaryStats,
+};
 use crate::sql::{first_sql_keyword, prepare_setup_statements, split_sql_statements};
 
 enum ResultHasher {
@@ -326,10 +328,19 @@ fn geomean(values: &[f64]) -> f64 {
 fn secs_to_ns(s: f64) -> u64 {
     if s.is_finite() && s >= 0.0 {
         let ns = s * 1_000_000_000.0;
-        #[allow(clippy::cast_precision_loss, reason = "converting u64::MAX sentinel to f64 for comparison; precision loss is acceptable here")]
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "converting u64::MAX sentinel to f64 for comparison; precision loss is acceptable here"
+        )]
         if ns < u64::MAX as f64 {
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, reason = "guarded above: finite, non-negative, and < u64::MAX")]
-            { ns as u64 }
+            #[allow(
+                clippy::cast_sign_loss,
+                clippy::cast_possible_truncation,
+                reason = "guarded above: finite, non-negative, and < u64::MAX"
+            )]
+            {
+                ns as u64
+            }
         } else {
             u64::MAX
         }
@@ -364,8 +375,14 @@ fn stats_to_record(stats: &QueryStats) -> QueryStatsRecord {
             .as_ref()
             .and_then(|e| e.cpu_time_s)
             .map(secs_to_ns),
-        storage_access_bytes: stats.execution.as_ref().and_then(|e| e.storage_access_bytes),
-        storage_access_count: stats.execution.as_ref().and_then(|e| e.storage_access_count),
+        storage_access_bytes: stats
+            .execution
+            .as_ref()
+            .and_then(|e| e.storage_access_bytes),
+        storage_access_count: stats
+            .execution
+            .as_ref()
+            .and_then(|e| e.storage_access_count),
         peak_memory_mb: stats.execution.as_ref().and_then(|e| e.peak_memory_mb),
         plan_cache_status: stats.plan_cache_status.clone(),
     }
@@ -843,8 +860,11 @@ fn execute_single_query(
         clippy::cast_precision_loss,
         reason = "display-only timing output; nanosecond values fit in f64 for typical query durations"
     )]
-    let (cold_s, hot_min_s, hot_med_s) =
-        (cold as f64 / 1e9, hot_min as f64 / 1e9, hot_median as f64 / 1e9);
+    let (cold_s, hot_min_s, hot_med_s) = (
+        cold as f64 / 1e9,
+        hot_min as f64 / 1e9,
+        hot_median as f64 / 1e9,
+    );
     println!(
         "  Q{display_idx:<2}  cold={cold_s:7.4}s  hot_min={hot_min_s:7.4}s  hot_med={hot_med_s:7.4}s  rows={rows_returned}{verify_suffix}"
     );
@@ -1116,8 +1136,11 @@ fn run_engine_multistream(
             clippy::cast_precision_loss,
             reason = "display-only timing output; nanosecond values fit in f64 for typical query durations"
         )]
-        let (hot_min_s, hot_med_s, hot_max_s) =
-            (hot_min as f64 / 1e9, hot_median as f64 / 1e9, hot_max as f64 / 1e9);
+        let (hot_min_s, hot_med_s, hot_max_s) = (
+            hot_min as f64 / 1e9,
+            hot_median as f64 / 1e9,
+            hot_max as f64 / 1e9,
+        );
         println!(
             "  Q{display_idx:<2}  min={hot_min_s:7.4}s  med={hot_med_s:7.4}s  max={hot_max_s:7.4}s  rows={rows_returned}  (n={}){verify_suffix}",
             runs_ns.len()
@@ -1406,7 +1429,10 @@ pub(crate) fn run_engine(
             );
         } else {
             {
-                #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds")]
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "display-only conversion of ns u64 to f64 seconds"
+                )]
                 let (disp_cold, disp_min, disp_med) = (
                     summary.total_cold_ns as f64 / 1e9,
                     summary.total_hot_min_ns as f64 / 1e9,
