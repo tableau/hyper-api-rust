@@ -139,6 +139,10 @@ pub(crate) fn default_one() -> usize {
     1
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_runs() -> usize {
     3
 }
@@ -223,7 +227,7 @@ pub(crate) struct DatasetSection {
     pub(crate) files: Vec<DatasetFile>,
     #[serde(default)]
     pub(crate) db_filename: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub(crate) keep_downloaded: bool,
 }
 
@@ -914,6 +918,15 @@ pub(crate) fn resolve_effective_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_downloaded_defaults_to_true_when_unspecified() {
+        let kept: DatasetSection = toml::from_str("kind = \"parquet\"").unwrap();
+        assert!(kept.keep_downloaded);
+        let removed: DatasetSection =
+            toml::from_str("kind = \"parquet\"\nkeep_downloaded = false").unwrap();
+        assert!(!removed.keep_downloaded);
+    }
 
     #[test]
     fn validate_suite_config_checks_query_categories() {

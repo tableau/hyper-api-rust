@@ -128,18 +128,14 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 - Single-file: `url`, `sha256`, `filename`, `path`
 - Multi-file: `[[dataset.files]]` entries with `{ url, sha256, filename, path }` (all entries must resolve to a single directory so `{data_dir}` stays unambiguous; duplicate filenames are rejected)
 - `db_filename`: cached `.hyper` file name inside `<work-dir>/data/`
-- `keep_downloaded`: `bool` (default `false`; only files freshly downloaded by the current run are ever deleted, and only after all engines finish loading)
+- `keep_downloaded`: `bool` (default `true`: downloaded files are kept so later runs and `--bench-load` A/Bs reuse them without re-downloading; set `false` to delete files freshly downloaded by the current run, only after all engines finish loading, to save disk space)
 
 ## Key Modes & Workflows
 
 ### Load-Phase Benchmarking (`--bench-load`)
 Pass `--bench-load` (or set `[setup].benchmark_load = true`) to measure DB creation/loading per engine. Inputs are resolved/downloaded once before timing starts. Non-last engines load into temporary directories created inside `eff.db_path`'s parent directory so every engine writes to the same filesystem/storage tier, avoiding `tmpfs` vs. disk skew. Results include a `LOAD (s)` row in Markdown output and a `LOAD` column in `--list-runs`. `--skip-load` overrides `[setup].benchmark_load = true` to reuse an existing database safely.
 
-> **Tip:** suites with `keep_downloaded = false` (the default) delete the source dataset file after
-> the first run's load. On a subsequent `--bench-load` A/B run the raw file is already gone, so
-> only the pre-built `.hyper` is reused — the timings reflect a cache-warm re-load, not a true
-> cold load. To benchmark a genuine cold load (download → parse → write to disk), pass
-> `--download --bench-load` together so each run re-fetches the dataset before timing.
+> **Tip:** downloaded dataset files are kept by default (`keep_downloaded = true`), so repeat `--bench-load` runs reuse the local copy and need no `--download`. A suite that sets `keep_downloaded = false` deletes the source file after the first load; pass `--download --bench-load` together to re-fetch it for a true cold load (download → parse → write).
 
 ### Multi-Stream Throughput (`--concurrency <N>`)
 When `concurrency > 1` (cannot be combined with `--cold-mode restart`), `bench_runner` spawns `N` worker threads via `std::thread::scope`, each with its own `Connection`, coordinated by deadlock-free `SyncGate` connect and warmup barriers. Each stream executes its query list in `sequential`, `rotated` (default for `concurrency > 1`), or deterministic `shuffled` (`--stream-seed`) order. Reports include `THROUGHPUT WALL (s)`, `QPS (queries/s)`, and `streams/hr`, and `query_iterations.jsonl` records `stream_id` (`0..N-1`).
@@ -155,9 +151,9 @@ When `concurrency > 1` (cannot be combined with `--cold-mode restart`), `bench_r
 ### Structured History & Analysis with `hyperdb-mcp`
 Each saved run appends to three flat, relational JSONL tables in `<work-dir>/runs/` (if any ledger file is missing, all three are rebuilt automatically from `*.json` archives):
 
-- **`runs.jsonl`** — run metadata (`run_id`, `batch_id`, `suite`, `category`, `tags`, `notes`, `official_effective`, `unofficial_reasons`), `sysinfo` host metadata (`os`, `os_version`, `arch`, `cpus`, `physical_cpus`, `cpu_brand`, `ram_gb`, `hostname`, `machine_id`), config (`transport`, `cold_mode`, `compression`, `concurrency`, `stream_order`, `hyperd_params_json`), and summary metrics (`load_secs`, `total_*`, `geomean_hot_min_secs`, `throughput_wall_secs`, `queries_per_sec`, `streams_per_hour`, `verify_failed`).
-- **`query_results.jsonl`** — per `(run_id, query_index)` with `query_label`, `query_category`, `cold_secs`, `hot_min_secs`, `hot_median_secs`, `hot_max_secs`, `rows_returned`, `result_sha256`, `verified`, `verification_error`, `error`.
-- **`query_iterations.jsonl`** — per `(run_id, query_index, stream_id, iteration)` with `is_cold` and `elapsed_secs`.
+- **`runs.jsonl`** — run metadata (`run_id`, `batch_id`, `suite`, `category`, `tags`, `notes`, `official_effective`, `unofficial_reasons`), `sysinfo` host metadata (`os`, `os_version`, `arch`, `cpus`, `physical_cpus`, `cpu_brand`, `ram_gb`, `hostname`, `machine_id`), config (`transport`, `cold_mode`, `compression`, `concurrency`, `stream_order`, `hyperd_params_json`), and summary metrics (`load_secs`, `total_*_ns`, `geomean_hot_min_ns`, `throughput_wall_secs`, `queries_per_sec`, `streams_per_hour`, `verify_failed`).
+- **`query_results.jsonl`** — per `(run_id, query_index)` with `query_label`, `query_category`, `cold_ns`, `hot_min_ns`, `hot_median_ns`, `hot_max_ns`, `rows_returned`, `result_sha256`, `verified`, `verification_error`, `error`, and the hyperd log stats `compilation_time_ns`, `cpu_time_ns`, `storage_access_bytes`, `storage_access_count`, `peak_memory_mb`, `plan_cache_status` (empty when stats are unavailable). All timings are integer nanoseconds.
+- **`query_iterations.jsonl`** — per `(run_id, query_index, stream_id, iteration)` with `is_cold` and `elapsed_ns`.
 
 When aggregating runs copied from multiple machines into one `runs/` folder, regenerate the ledgers atomically with `--rebuild-tables`. Load all three files in `hyperdb-mcp` with `load_files` and query directly:
 
@@ -165,9 +161,9 @@ When aggregating runs copied from multiple machines into one `runs/` folder, reg
 SELECT
   a.query_category,
   COUNT(*) AS queries,
-  ROUND(SUM(a.hot_min_secs), 3) AS old_s,
-  ROUND(SUM(b.hot_min_secs), 3) AS new_s,
-  ROUND((SUM(b.hot_min_secs) - SUM(a.hot_min_secs)) / NULLIF(SUM(a.hot_min_secs), 0) * 100, 1) AS pct_delta
+  ROUND(SUM(a.hot_min_ns) / 1e9, 3) AS old_s,
+  ROUND(SUM(b.hot_min_ns) / 1e9, 3) AS new_s,
+  ROUND((SUM(b.hot_min_ns) - SUM(a.hot_min_ns)) / NULLIF(SUM(a.hot_min_ns), 0) * 100, 1) AS pct_delta
 FROM query_results a
 JOIN query_results b
   ON a.batch_id = b.batch_id AND a.query_index = b.query_index
@@ -185,6 +181,7 @@ ORDER BY pct_delta DESC;
 | `--download` | Fetch remote SQL, dataset URLs, and `--hyperd-version` wheels on demand. |
 | `--setup-only`, `--load-only` | Download (if `--download`), load `.hyper` DB if needed, and exit. |
 | `--bench-load` | Time a fresh DB load per engine (records `load_secs`). |
+| `--no-query-stats` | Skip collecting per-query hyperd log stats. Collected by default; never collected with `--concurrency > 1`, where streams share one log. |
 | `--force-load` | Rebuild `.hyper` DB even if it already exists. |
 | `--skip-load` | Fail if `.hyper` DB does not exist; overrides `[setup].benchmark_load = true`. |
 | `--db <PATH>` | Override cached `.hyper` DB path. |
