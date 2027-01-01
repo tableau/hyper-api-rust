@@ -55,9 +55,11 @@ pub(crate) fn list_runs(history_dir: &Path) {
         let (hot_min_str, geomean_str) = if r.queries.is_empty() {
             ("—".to_string(), "—".to_string())
         } else {
+            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            let hot_min_s = r.summary.total_hot_min_ns as f64 / 1e9;
             (
-                format!("{:.3}s", r.summary.total_hot_min_secs),
-                format!("{:.4}s", r.summary.geomean_hot_min_secs),
+                format!("{hot_min_s:.3}s"),
+                format!("{:.4}s", r.summary.geomean_hot_min_ns / 1e9),
             )
         };
         println!(
@@ -81,10 +83,15 @@ pub(crate) fn format_single_summary_markdown(rec: &RunRecord) -> String {
         if q.error.is_some() {
             let _ = writeln!(out, "| Q{} | ERR | ERR | ERR | — |", q.index);
         } else {
+            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
             let _ = writeln!(
                 out,
                 "| Q{} | {:.4} | {:.4} | {:.4} | {} |",
-                q.index, q.cold_secs, q.hot_min_secs, q.hot_median_secs, q.rows_returned
+                q.index,
+                q.cold_ns as f64 / 1e9,
+                q.hot_min_ns as f64 / 1e9,
+                q.hot_median_ns as f64 / 1e9,
+                q.rows_returned
             );
         }
     }
@@ -102,12 +109,13 @@ pub(crate) fn format_single_summary_markdown(rec: &RunRecord) -> String {
         let _ = writeln!(out, "| **QPS (queries/s)** | **{qps:.2}** | — | — | — |");
     }
     if !rec.queries.is_empty() {
+        #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
         let _ = writeln!(
             out,
             "| **TOTAL** | **{:.3}** | **{:.3}** | **{:.3}** | {} ok / {} err |",
-            rec.summary.total_cold_secs,
-            rec.summary.total_hot_min_secs,
-            rec.summary.total_hot_median_secs,
+            rec.summary.total_cold_ns as f64 / 1e9,
+            rec.summary.total_hot_min_ns as f64 / 1e9,
+            rec.summary.total_hot_median_ns as f64 / 1e9,
             rec.summary.passed,
             rec.summary.failed
         );
@@ -162,7 +170,8 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
         let base_cell = match bq {
             None => "—".to_string(),
             Some(q) if q.error.is_some() => "ERR".to_string(),
-            Some(q) => format!("{:.4}", q.hot_min_secs),
+            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+            Some(q) => format!("{:.4}", q.hot_min_ns as f64 / 1e9),
         };
         let _ = write!(out, "| Q{qid} | {base_cell} |");
 
@@ -172,11 +181,14 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                 None => out.push_str(" — | — |"),
                 Some(q) if q.error.is_some() => out.push_str(" ERR | — |"),
                 Some(q) => {
+                    #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
                     let delta_cell = if let Some(b) = bq
                         && b.error.is_none()
-                        && b.hot_min_secs > 0.0
+                        && b.hot_min_ns > 0
                     {
-                        let pct = (q.hot_min_secs - b.hot_min_secs) / b.hot_min_secs * 100.0;
+                        let q_s = q.hot_min_ns as f64 / 1e9;
+                        let b_s = b.hot_min_ns as f64 / 1e9;
+                        let pct = (q_s - b_s) / b_s * 100.0;
                         let marker = if pct >= 5.0 {
                             " (slower)"
                         } else if pct <= -5.0 {
@@ -193,7 +205,8 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                     } else {
                         "—".to_string()
                     };
-                    let _ = write!(out, " {:.4} | {delta_cell} |", q.hot_min_secs);
+                    #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
+                    let _ = write!(out, " {:.4} | {delta_cell} |", q.hot_min_ns as f64 / 1e9);
                 }
             }
         }
@@ -302,19 +315,21 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
                 all_qids.len()
             )
         };
+        #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
         let base_total: f64 = baseline
             .queries
             .iter()
             .filter(|q| common_qids.contains(&q.index))
-            .map(|q| q.hot_min_secs)
+            .map(|q| q.hot_min_ns as f64 / 1e9)
             .sum();
         let _ = write!(out, "| **{total_label}** | **{base_total:.3}** |");
         for o in others {
+            #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds; typical query durations fit within f64 mantissa")]
             let other_total: f64 = o
                 .queries
                 .iter()
                 .filter(|q| common_qids.contains(&q.index))
-                .map(|q| q.hot_min_secs)
+                .map(|q| q.hot_min_ns as f64 / 1e9)
                 .sum();
             if base_total > 0.0 && !common_qids.is_empty() {
                 let pct = (other_total - base_total) / base_total * 100.0;
@@ -343,7 +358,7 @@ pub(crate) fn print_comparison(
     other_ids: &[Option<&str>],
     others: &[&RunRecord],
 ) {
-    println!("\n=== Comparison (hot_min_secs; negative Δ = faster) ===");
+    println!("\n=== Comparison (hot_min; negative Δ = faster) ===");
     println!(
         "    baseline: {} (id={}, ts={})",
         first_line(&baseline.label),

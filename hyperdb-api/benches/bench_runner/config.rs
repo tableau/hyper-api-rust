@@ -390,6 +390,7 @@ pub(crate) struct CliArgs {
     pub(crate) history_dir_override: Option<PathBuf>,
     pub(crate) save_path: Option<PathBuf>,
     pub(crate) no_save: bool,
+    pub(crate) no_query_stats: bool,
     pub(crate) compare: Option<String>,
     pub(crate) diff: Option<(String, String)>,
     pub(crate) list_runs: bool,

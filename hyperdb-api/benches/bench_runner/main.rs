@@ -148,6 +148,7 @@ HISTORY & COMPARISON OPTIONS:
   --history-dir <DIR>       Override <work-dir>/runs/
   --save <PATH>             Also write JSON record to an explicit path (single engine)
   --no-save                 Do not auto-save to history directory
+  --no-query-stats          Disable hyperd query stats collection (omits compile/cpu/storage fields)
   --compare <TARGET>        Compare against 'latest', id, label, version, or JSON path
   --diff <BASE> <CAND>      Compare two saved runs without starting hyperd and exit
   --list-runs               List saved runs in history directory and exit
@@ -194,6 +195,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut history_dir_override = None;
     let mut save_path = None;
     let mut no_save = false;
+    let mut no_query_stats = false;
     let mut compare = None;
     let mut diff = None;
     let mut list_runs = false;
@@ -342,6 +344,7 @@ fn parse_args() -> Result<CliArgs, String> {
                 save_path = Some(PathBuf::from(args.next().ok_or("--save requires a path")?));
             }
             "--no-save" => no_save = true,
+            "--no-query-stats" => no_query_stats = true,
             "--compare" => {
                 compare = Some(args.next().ok_or("--compare requires a target")?);
             }
@@ -441,6 +444,7 @@ fn parse_args() -> Result<CliArgs, String> {
         history_dir_override,
         save_path,
         no_save,
+        no_query_stats,
         compare,
         diff,
         list_runs,
@@ -630,6 +634,7 @@ fn run_main() -> Result<(), String> {
                 &selected_queries,
                 Some((load_secs, plan.data_source.as_str())),
                 log_dir.path(),
+                !cli.no_query_stats,
             )?;
             let mut sid = None;
             if !cli.no_save {
@@ -703,6 +708,7 @@ fn run_main() -> Result<(), String> {
                 &selected_queries,
                 li,
                 log_dir.path(),
+                !cli.no_query_stats,
             )?;
             let mut sid = None;
             if !cli.no_save {

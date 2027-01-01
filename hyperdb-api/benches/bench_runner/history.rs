@@ -93,11 +93,39 @@ pub(crate) struct MachineInfo {
     pub(crate) machine_id: Option<String>,
 }
 
+/// Per-query statistics captured from the hyperd log (one entry per pass).
+///
+/// All fields are optional so this struct extends non-breakingly. Present only
+/// when a [`LogFileStatsProvider`] is attached to the connection.
+///
+/// [`LogFileStatsProvider`]: hyperdb_api::LogFileStatsProvider
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QueryStatsRecord {
+    /// Query compilation time in nanoseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compilation_time_ns: Option<u64>,
+    /// CPU time consumed by query execution in nanoseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cpu_time_ns: Option<u64>,
+    /// Bytes read from storage during query execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) storage_access_bytes: Option<u64>,
+    /// Number of storage access operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) storage_access_count: Option<u64>,
+    /// Peak transaction memory in megabytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) peak_memory_mb: Option<f64>,
+    /// Plan cache status string (e.g. "cache hit", "cache miss").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plan_cache_status: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StreamTiming {
     pub(crate) stream_id: usize,
     pub(crate) iteration: usize,
-    pub(crate) elapsed_secs: f64,
+    pub(crate) elapsed_ns: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,14 +133,21 @@ pub(crate) struct QueryRecord {
     pub(crate) index: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) category: Option<String>,
-    pub(crate) cold_secs: f64,
-    pub(crate) hot_min_secs: f64,
-    pub(crate) hot_median_secs: f64,
+    pub(crate) cold_ns: u64,
+    pub(crate) hot_min_ns: u64,
+    pub(crate) hot_median_ns: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) hot_max_secs: Option<f64>,
-    pub(crate) runs_secs: Vec<f64>,
+    pub(crate) hot_max_ns: Option<u64>,
+    pub(crate) runs_ns: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) stream_timings: Vec<StreamTiming>,
+    /// Stats for all measured passes (cold + hot), in pass order; empty when stats
+    /// collection is disabled (`--no-query-stats`) or unavailable (multistream, remote).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) per_pass_stats: Vec<QueryStatsRecord>,
+    /// Stats for the hot-minimum pass; `None` when stats are unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) query_stats: Option<QueryStatsRecord>,
     pub(crate) rows_returned: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) result_sha256: Option<String>,
@@ -166,10 +201,10 @@ struct RunRow {
     throughput_wall_secs: Option<f64>,
     queries_per_sec: Option<f64>,
     streams_per_hour: Option<f64>,
-    total_cold_secs: f64,
-    total_hot_min_secs: f64,
-    total_hot_median_secs: f64,
-    geomean_hot_min_secs: f64,
+    total_cold_ns: u64,
+    total_hot_min_ns: u64,
+    total_hot_median_ns: u64,
+    geomean_hot_min_ns: f64,
     passed: usize,
     failed: usize,
     verify_failed: usize,
@@ -189,15 +224,22 @@ struct QueryResultRow {
     query_index: usize,
     query_label: String,
     query_category: Option<String>,
-    cold_secs: f64,
-    hot_min_secs: f64,
-    hot_median_secs: f64,
-    hot_max_secs: Option<f64>,
+    cold_ns: u64,
+    hot_min_ns: u64,
+    hot_median_ns: u64,
+    hot_max_ns: Option<u64>,
     rows_returned: u64,
     result_sha256: Option<String>,
     verified: Option<bool>,
     verification_error: Option<String>,
     error: Option<String>,
+    // hot-min pass stats (None when stats collection is disabled)
+    compilation_time_ns: Option<u64>,
+    cpu_time_ns: Option<u64>,
+    storage_access_bytes: Option<u64>,
+    storage_access_count: Option<u64>,
+    peak_memory_mb: Option<f64>,
+    plan_cache_status: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -213,15 +255,23 @@ struct QueryIterationRow {
     stream_id: usize,
     iteration: usize,
     is_cold: bool,
-    elapsed_secs: f64,
+    elapsed_ns: u64,
+    // per-pass stats (None when stats collection is disabled or unavailable)
+    compilation_time_ns: Option<u64>,
+    cpu_time_ns: Option<u64>,
+    storage_access_bytes: Option<u64>,
+    storage_access_count: Option<u64>,
+    peak_memory_mb: Option<f64>,
+    plan_cache_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SummaryStats {
-    pub(crate) total_cold_secs: f64,
-    pub(crate) total_hot_min_secs: f64,
-    pub(crate) total_hot_median_secs: f64,
-    pub(crate) geomean_hot_min_secs: f64,
+    pub(crate) total_cold_ns: u64,
+    pub(crate) total_hot_min_ns: u64,
+    pub(crate) total_hot_median_ns: u64,
+    /// Geometric mean of per-query hot-minimum timings in nanoseconds (stored as f64).
+    pub(crate) geomean_hot_min_ns: f64,
     pub(crate) passed: usize,
     pub(crate) failed: usize,
     #[serde(default)]
@@ -319,10 +369,10 @@ fn build_run_row(rec: &RunRecord) -> Result<RunRow, String> {
         throughput_wall_secs: rec.summary.throughput_wall_secs,
         queries_per_sec: rec.summary.queries_per_sec,
         streams_per_hour: rec.summary.streams_per_hour,
-        total_cold_secs: rec.summary.total_cold_secs,
-        total_hot_min_secs: rec.summary.total_hot_min_secs,
-        total_hot_median_secs: rec.summary.total_hot_median_secs,
-        geomean_hot_min_secs: rec.summary.geomean_hot_min_secs,
+        total_cold_ns: rec.summary.total_cold_ns,
+        total_hot_min_ns: rec.summary.total_hot_min_ns,
+        total_hot_median_ns: rec.summary.total_hot_median_ns,
+        geomean_hot_min_ns: rec.summary.geomean_hot_min_ns,
         passed: rec.summary.passed,
         failed: rec.summary.failed,
         verify_failed: rec.summary.verify_failed,
@@ -330,19 +380,19 @@ fn build_run_row(rec: &RunRecord) -> Result<RunRow, String> {
     })
 }
 
-fn derived_hot_max(q: &QueryRecord) -> Option<f64> {
-    if q.hot_max_secs.is_some() {
-        return q.hot_max_secs;
+fn derived_hot_max_ns(q: &QueryRecord) -> Option<u64> {
+    if q.hot_max_ns.is_some() {
+        return q.hot_max_ns;
     }
-    if q.error.is_some() || q.runs_secs.is_empty() {
+    if q.error.is_some() || q.runs_ns.is_empty() {
         return None;
     }
-    let slice = if q.runs_secs.len() > 1 {
-        &q.runs_secs[1..]
+    let slice = if q.runs_ns.len() > 1 {
+        &q.runs_ns[1..]
     } else {
-        &q.runs_secs[..]
+        &q.runs_ns[..]
     };
-    slice.iter().copied().reduce(f64::max)
+    slice.iter().copied().max()
 }
 
 fn build_query_result_rows(rec: &RunRecord) -> Vec<QueryResultRow> {
@@ -360,15 +410,21 @@ fn build_query_result_rows(rec: &RunRecord) -> Vec<QueryResultRow> {
             query_index: q.index,
             query_label: format!("Q{}", q.index),
             query_category: q.category.clone(),
-            cold_secs: q.cold_secs,
-            hot_min_secs: q.hot_min_secs,
-            hot_median_secs: q.hot_median_secs,
-            hot_max_secs: derived_hot_max(q),
+            cold_ns: q.cold_ns,
+            hot_min_ns: q.hot_min_ns,
+            hot_median_ns: q.hot_median_ns,
+            hot_max_ns: derived_hot_max_ns(q),
             rows_returned: q.rows_returned,
             result_sha256: q.result_sha256.clone(),
             verified: q.verified,
             verification_error: q.verification_error.clone(),
             error: q.error.clone(),
+            compilation_time_ns: q.query_stats.as_ref().and_then(|s| s.compilation_time_ns),
+            cpu_time_ns: q.query_stats.as_ref().and_then(|s| s.cpu_time_ns),
+            storage_access_bytes: q.query_stats.as_ref().and_then(|s| s.storage_access_bytes),
+            storage_access_count: q.query_stats.as_ref().and_then(|s| s.storage_access_count),
+            peak_memory_mb: q.query_stats.as_ref().and_then(|s| s.peak_memory_mb),
+            plan_cache_status: q.query_stats.as_ref().and_then(|s| s.plan_cache_status.clone()),
         })
         .collect()
 }
@@ -378,7 +434,8 @@ fn build_query_iteration_rows(rec: &RunRecord) -> Vec<QueryIterationRow> {
     for q in &rec.queries {
         let query_label = format!("Q{}", q.index);
         if q.stream_timings.is_empty() {
-            for (idx, &elapsed) in q.runs_secs.iter().enumerate() {
+            for (idx, &elapsed_ns) in q.runs_ns.iter().enumerate() {
+                let pass_stats = q.per_pass_stats.get(idx);
                 rows.push(QueryIterationRow {
                     run_id: rec.run_id.clone(),
                     batch_id: rec.batch_id.clone(),
@@ -391,7 +448,13 @@ fn build_query_iteration_rows(rec: &RunRecord) -> Vec<QueryIterationRow> {
                     stream_id: 0,
                     iteration: idx + 1,
                     is_cold: idx == 0,
-                    elapsed_secs: elapsed,
+                    elapsed_ns,
+                    compilation_time_ns: pass_stats.and_then(|s| s.compilation_time_ns),
+                    cpu_time_ns: pass_stats.and_then(|s| s.cpu_time_ns),
+                    storage_access_bytes: pass_stats.and_then(|s| s.storage_access_bytes),
+                    storage_access_count: pass_stats.and_then(|s| s.storage_access_count),
+                    peak_memory_mb: pass_stats.and_then(|s| s.peak_memory_mb),
+                    plan_cache_status: pass_stats.and_then(|s| s.plan_cache_status.clone()),
                 });
             }
         } else {
@@ -408,7 +471,13 @@ fn build_query_iteration_rows(rec: &RunRecord) -> Vec<QueryIterationRow> {
                     stream_id: st.stream_id,
                     iteration: st.iteration,
                     is_cold: st.iteration == 1,
-                    elapsed_secs: st.elapsed_secs,
+                    elapsed_ns: st.elapsed_ns,
+                    compilation_time_ns: None,
+                    cpu_time_ns: None,
+                    storage_access_bytes: None,
+                    storage_access_count: None,
+                    peak_memory_mb: None,
+                    plan_cache_status: None,
                 });
             }
         }
@@ -623,9 +692,9 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn legacy_run_record_deserializes_with_defaults() {
-        let legacy = r#"{
-            "label": "old",
+    fn run_record_deserializes_with_defaults() {
+        let json = r#"{
+            "label": "test",
             "hyperd_path": "/usr/bin/hyperd",
             "hyperd_version": "0.0.1",
             "timestamp": "2026-01-01T00:00:00Z",
@@ -639,29 +708,31 @@ mod tests {
             "load_secs": null,
             "queries": [{
                 "index": 1,
-                "cold_secs": 0.5,
-                "hot_min_secs": 0.2,
-                "hot_median_secs": 0.25,
-                "runs_secs": [0.5, 0.2, 0.3],
+                "cold_ns": 500000000,
+                "hot_min_ns": 200000000,
+                "hot_median_ns": 250000000,
+                "runs_ns": [500000000, 200000000, 300000000],
                 "rows_returned": 10
             }],
             "summary": {
-                "total_cold_secs": 0.5,
-                "total_hot_min_secs": 0.2,
-                "total_hot_median_secs": 0.25,
-                "geomean_hot_min_secs": 0.2,
+                "total_cold_ns": 500000000,
+                "total_hot_min_ns": 200000000,
+                "total_hot_median_ns": 250000000,
+                "geomean_hot_min_ns": 200000000.0,
                 "passed": 1,
                 "failed": 0
             }
         }"#;
-        let rec: RunRecord = serde_json::from_str(legacy).expect("legacy json should parse");
+        let rec: RunRecord = serde_json::from_str(json).expect("json should parse");
         assert!(rec.run_id.is_empty());
         assert!(rec.batch_id.is_empty());
         assert!(rec.tags.is_empty());
         assert_eq!(rec.machine.ram_gb, None);
         assert_eq!(rec.machine.machine_id, None);
         assert_eq!(rec.queries[0].category, None);
-        assert_eq!(derived_hot_max(&rec.queries[0]), Some(0.3));
+        assert_eq!(rec.queries[0].per_pass_stats, vec![]);
+        assert_eq!(rec.queries[0].query_stats, None);
+        assert_eq!(derived_hot_max_ns(&rec.queries[0]), Some(300_000_000));
     }
 
     #[test]
@@ -669,7 +740,7 @@ mod tests {
         let tmp = TempDir::new().expect("temp dir");
         let dir = tmp.path();
 
-        // Seed a legacy JSON file without run_id before the first save.
+        // Seed a JSON file without run_id before the first save.
         let legacy_path = dir.join("20260101T000000.000Z-legacy.json");
         let legacy_json = r#"{
             "suite": "s",
@@ -687,17 +758,17 @@ mod tests {
             "load_secs": 0.1,
             "queries": [{
                 "index": 1,
-                "cold_secs": 0.4,
-                "hot_min_secs": 0.2,
-                "hot_median_secs": 0.2,
-                "runs_secs": [0.4, 0.2],
+                "cold_ns": 400000000,
+                "hot_min_ns": 200000000,
+                "hot_median_ns": 200000000,
+                "runs_ns": [400000000, 200000000],
                 "rows_returned": 1
             }],
             "summary": {
-                "total_cold_secs": 0.4,
-                "total_hot_min_secs": 0.2,
-                "total_hot_median_secs": 0.2,
-                "geomean_hot_min_secs": 0.2,
+                "total_cold_ns": 400000000,
+                "total_hot_min_ns": 200000000,
+                "total_hot_median_ns": 200000000,
+                "geomean_hot_min_ns": 200000000.0,
                 "passed": 1,
                 "failed": 0
             }
@@ -748,12 +819,14 @@ mod tests {
             queries: vec![QueryRecord {
                 index: 1,
                 category: Some("aggregation".to_string()),
-                cold_secs: 0.3,
-                hot_min_secs: 0.1,
-                hot_median_secs: 0.15,
-                hot_max_secs: Some(0.2),
-                runs_secs: vec![0.3, 0.1, 0.2],
+                cold_ns: 300_000_000,
+                hot_min_ns: 100_000_000,
+                hot_median_ns: 150_000_000,
+                hot_max_ns: Some(200_000_000),
+                runs_ns: vec![300_000_000, 100_000_000, 200_000_000],
                 stream_timings: Vec::new(),
+                per_pass_stats: Vec::new(),
+                query_stats: None,
                 rows_returned: 1,
                 result_sha256: Some("0".repeat(64)),
                 verified: Some(true),
@@ -761,10 +834,10 @@ mod tests {
                 error: None,
             }],
             summary: SummaryStats {
-                total_cold_secs: 0.3,
-                total_hot_min_secs: 0.1,
-                total_hot_median_secs: 0.15,
-                geomean_hot_min_secs: 0.1,
+                total_cold_ns: 300_000_000,
+                total_hot_min_ns: 100_000_000,
+                total_hot_median_ns: 150_000_000,
+                geomean_hot_min_ns: 100_000_000.0,
                 passed: 1,
                 failed: 0,
                 verify_failed: 0,
@@ -798,7 +871,7 @@ mod tests {
         assert_eq!(runs_rows[0]["run_id"], "20260101T000000.000Z-legacy");
         assert_eq!(runs_rows[1]["batch_id"], "batch-1");
         assert_eq!(runs_rows[1]["tags"], "local,olap");
-        assert_eq!(q_rows[0]["hot_max_secs"], 0.2);
+        assert_eq!(q_rows[0]["hot_max_ns"], 200_000_000_u64);
         assert_eq!(q_rows[1]["query_category"], "aggregation");
         assert_eq!(i_rows[2]["is_cold"], true);
         assert_eq!(i_rows[3]["is_cold"], false);

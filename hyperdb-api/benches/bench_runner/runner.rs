@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use hyperdb_api::{
-    Connection, CreateMode, HyperProcess, Parameters, escape_sql_path, escape_string_literal,
+    Connection, CreateMode, HyperProcess, LogFileStatsProvider, Parameters, QueryStats,
+    escape_sql_path, escape_string_literal,
 };
 use sha2::{Digest, Sha256};
 
@@ -23,7 +24,7 @@ use crate::download::{
     detect_hyperd_version, hex_encode, path_for_hyperd, path_to_str, resolve_dataset_file,
     resolve_dataset_files,
 };
-use crate::history::{MachineInfo, QueryRecord, RunRecord, StreamTiming, SummaryStats};
+use crate::history::{MachineInfo, QueryRecord, QueryStatsRecord, RunRecord, StreamTiming, SummaryStats};
 use crate::sql::{first_sql_keyword, prepare_setup_statements, split_sql_statements};
 
 enum ResultHasher {
@@ -312,20 +313,6 @@ fn build_hyper_parameters(eff: &EffectiveRunConfig, default_log_dir: &Path) -> P
     params
 }
 
-fn median(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let mid = sorted.len() / 2;
-    if sorted.len().is_multiple_of(2) {
-        f64::midpoint(sorted[mid - 1], sorted[mid])
-    } else {
-        sorted[mid]
-    }
-}
-
 fn geomean(values: &[f64]) -> f64 {
     let pos: Vec<f64> = values.iter().copied().filter(|&v| v > 0.0).collect();
     if pos.is_empty() {
@@ -334,6 +321,54 @@ fn geomean(values: &[f64]) -> f64 {
     let log_sum: f64 = pos.iter().map(|v| v.ln()).sum();
     let count = f64::from(u32::try_from(pos.len()).unwrap_or(u32::MAX));
     (log_sum / count).exp()
+}
+
+fn secs_to_ns(s: f64) -> u64 {
+    if s.is_finite() && s >= 0.0 {
+        let ns = s * 1_000_000_000.0;
+        #[allow(clippy::cast_precision_loss, reason = "converting u64::MAX sentinel to f64 for comparison; precision loss is acceptable here")]
+        if ns < u64::MAX as f64 {
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, reason = "guarded above: finite, non-negative, and < u64::MAX")]
+            { ns as u64 }
+        } else {
+            u64::MAX
+        }
+    } else {
+        0
+    }
+}
+
+fn median_ns(values: &[u64]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let mid = sorted.len() / 2;
+    if sorted.len().is_multiple_of(2) {
+        u64::midpoint(sorted[mid - 1], sorted[mid])
+    } else {
+        sorted[mid]
+    }
+}
+
+fn stats_to_record(stats: &QueryStats) -> QueryStatsRecord {
+    QueryStatsRecord {
+        compilation_time_ns: stats
+            .pre_execution
+            .as_ref()
+            .and_then(|p| p.compilation_time_s)
+            .map(secs_to_ns),
+        cpu_time_ns: stats
+            .execution
+            .as_ref()
+            .and_then(|e| e.cpu_time_s)
+            .map(secs_to_ns),
+        storage_access_bytes: stats.execution.as_ref().and_then(|e| e.storage_access_bytes),
+        storage_access_count: stats.execution.as_ref().and_then(|e| e.storage_access_count),
+        peak_memory_mb: stats.execution.as_ref().and_then(|e| e.peak_memory_mb),
+        plan_cache_status: stats.plan_cache_status.clone(),
+    }
 }
 
 #[allow(
@@ -571,7 +606,7 @@ fn execute_one_pass(
     conn: &Connection,
     sql: &str,
     hash_mode: Option<HashMode>,
-) -> Result<(f64, u64, Option<String>), String> {
+) -> Result<(u64, u64, Option<String>, Option<QueryStats>), String> {
     let stmts = split_sql_statements(sql);
     if stmts.is_empty() {
         return Err("empty query".to_string());
@@ -596,7 +631,9 @@ fn execute_one_pass(
             }
         }
         let digest = hasher.map(ResultHasher::finish);
-        return Ok((t0.elapsed().as_secs_f64(), n, digest));
+        let elapsed_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let qs = conn.last_query_stats();
+        return Ok((elapsed_ns, n, digest, qs));
     }
 
     // Multi-statement query (e.g. CREATE TEMP VIEW; SELECT ...; DROP VIEW;).
@@ -612,7 +649,9 @@ fn execute_one_pass(
         for s in &stmts {
             conn.execute_command(s).map_err(|e| e.to_string())?;
         }
-        return Ok((t0.elapsed().as_secs_f64(), 0, None));
+        let elapsed_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let qs = conn.last_query_stats();
+        return Ok((elapsed_ns, 0, None, qs));
     };
 
     for s in &stmts[..q_idx] {
@@ -664,7 +703,9 @@ fn execute_one_pass(
             if let Some(err) = first_err {
                 Err(err)
             } else {
-                Ok((t0.elapsed().as_secs_f64(), n, digest))
+                let elapsed_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                let qs = conn.last_query_stats();
+                Ok((elapsed_ns, n, digest, qs))
             }
         }
         Err(err) => {
@@ -690,17 +731,19 @@ fn execute_single_query(
 ) -> QueryRecord {
     // Discard warmup runs before starting measured timings.
     for _ in 0..warmup_runs {
-        if let Err(err) = execute_one_pass(conn, sql, None) {
+        if let Err(err) = execute_one_pass(conn, sql, None).map(|_| ()) {
             println!("  Q{display_idx:<2} ERROR (warmup): {err}");
             return QueryRecord {
                 index: display_idx,
                 category,
-                cold_secs: 0.0,
-                hot_min_secs: 0.0,
-                hot_median_secs: 0.0,
-                hot_max_secs: None,
-                runs_secs: Vec::new(),
+                cold_ns: 0,
+                hot_min_ns: 0,
+                hot_median_ns: 0,
+                hot_max_ns: None,
+                runs_ns: Vec::new(),
                 stream_timings: Vec::new(),
+                per_pass_stats: Vec::new(),
+                query_stats: None,
                 rows_returned: 0,
                 result_sha256: None,
                 verified: None,
@@ -710,15 +753,17 @@ fn execute_single_query(
         }
     }
 
-    let mut runs_secs = Vec::with_capacity(runs);
+    let mut runs_ns = Vec::with_capacity(runs);
+    let mut per_pass_stats_raw: Vec<Option<QueryStats>> = Vec::with_capacity(runs);
     let mut rows_returned = 0_u64;
     let mut result_sha256: Option<String> = None;
     let mut pass_row_mismatch: Option<String> = None;
     for r in 0..runs {
         let pass_hash = if r == 0 { hash_mode } else { None };
         match execute_one_pass(conn, sql, pass_hash) {
-            Ok((elapsed, n, digest)) => {
-                runs_secs.push(elapsed);
+            Ok((elapsed_ns, n, digest, stats)) => {
+                runs_ns.push(elapsed_ns);
+                per_pass_stats_raw.push(stats);
                 if r == 0 {
                     rows_returned = n;
                     result_sha256 = digest;
@@ -734,12 +779,14 @@ fn execute_single_query(
                 return QueryRecord {
                     index: display_idx,
                     category,
-                    cold_secs: 0.0,
-                    hot_min_secs: 0.0,
-                    hot_median_secs: 0.0,
-                    hot_max_secs: None,
-                    runs_secs,
+                    cold_ns: 0,
+                    hot_min_ns: 0,
+                    hot_median_ns: 0,
+                    hot_max_ns: None,
+                    runs_ns,
                     stream_timings: Vec::new(),
+                    per_pass_stats: Vec::new(),
+                    query_stats: None,
                     rows_returned,
                     result_sha256,
                     verified: None,
@@ -750,15 +797,31 @@ fn execute_single_query(
         }
     }
 
-    let cold = runs_secs[0];
-    let hot_slice = if runs_secs.len() > 1 {
-        &runs_secs[1..]
+    let cold = runs_ns[0];
+    let hot_slice = if runs_ns.len() > 1 {
+        &runs_ns[1..]
     } else {
-        &runs_secs[..]
+        &runs_ns[..]
     };
-    let hot_min = hot_slice.iter().copied().reduce(f64::min).unwrap_or(cold);
-    let hot_max = hot_slice.iter().copied().reduce(f64::max).unwrap_or(cold);
-    let hot_median = median(hot_slice);
+    let hot_min = hot_slice.iter().copied().min().unwrap_or(cold);
+    let hot_max = hot_slice.iter().copied().max().unwrap_or(cold);
+    let hot_median = median_ns(hot_slice);
+    let hot_min_pass_idx = if runs_ns.len() > 1 {
+        runs_ns[1..]
+            .iter()
+            .position(|&t| t == hot_min)
+            .map_or(1, |i| i + 1)
+    } else {
+        0
+    };
+    let query_stats = per_pass_stats_raw
+        .get(hot_min_pass_idx)
+        .and_then(|s| s.as_ref())
+        .map(stats_to_record);
+    let per_pass_stats: Vec<QueryStatsRecord> = per_pass_stats_raw
+        .iter()
+        .filter_map(|s| s.as_ref().map(stats_to_record))
+        .collect();
     let (mut verified, mut verification_error) =
         verify_query_result(rows_returned, result_sha256.as_deref(), expectation);
     if let Some(msg) = pass_row_mismatch {
@@ -776,18 +839,26 @@ fn execute_single_query(
         ),
         None => String::new(),
     };
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "display-only timing output; nanosecond values fit in f64 for typical query durations"
+    )]
+    let (cold_s, hot_min_s, hot_med_s) =
+        (cold as f64 / 1e9, hot_min as f64 / 1e9, hot_median as f64 / 1e9);
     println!(
-        "  Q{display_idx:<2}  cold={cold:7.4}s  hot_min={hot_min:7.4}s  hot_med={hot_median:7.4}s  rows={rows_returned}{verify_suffix}"
+        "  Q{display_idx:<2}  cold={cold_s:7.4}s  hot_min={hot_min_s:7.4}s  hot_med={hot_med_s:7.4}s  rows={rows_returned}{verify_suffix}"
     );
     QueryRecord {
         index: display_idx,
         category,
-        cold_secs: cold,
-        hot_min_secs: hot_min,
-        hot_median_secs: hot_median,
-        hot_max_secs: Some(hot_max),
-        runs_secs,
+        cold_ns: cold,
+        hot_min_ns: hot_min,
+        hot_median_ns: hot_median,
+        hot_max_ns: Some(hot_max),
+        runs_ns,
         stream_timings: Vec::new(),
+        per_pass_stats,
+        query_stats,
         rows_returned,
         result_sha256,
         verified,
@@ -800,7 +871,7 @@ struct StreamSample {
     stream_id: usize,
     iteration: usize,
     display_idx: usize,
-    elapsed_secs: f64,
+    elapsed_ns: u64,
     rows_returned: u64,
     result_sha256: Option<String>,
     error: Option<String>,
@@ -854,7 +925,7 @@ fn run_engine_multistream(
                 for _ in 0..eff.warmup_runs {
                     for &qi in &order {
                         let (_, sql) = &selected_queries[qi];
-                        if let Err(e) = execute_one_pass(&conn, sql, None) {
+                        if let Err(e) = execute_one_pass(&conn, sql, None).map(|_| ()) {
                             warmup_gate_ref.abort();
                             let _ = conn.close();
                             return Err(format!("stream {stream_id} warmup error: {e}"));
@@ -879,20 +950,22 @@ fn run_engine_multistream(
                             None
                         };
                         match execute_one_pass(&conn, sql, pass_hash) {
-                            Ok((elapsed, rows, digest)) => samples.push(StreamSample {
-                                stream_id,
-                                iteration: pass + 1,
-                                display_idx: *display_idx,
-                                elapsed_secs: elapsed,
-                                rows_returned: rows,
-                                result_sha256: digest,
-                                error: None,
-                            }),
+                            Ok((elapsed_ns, rows, digest, _stats)) => {
+                                samples.push(StreamSample {
+                                    stream_id,
+                                    iteration: pass + 1,
+                                    display_idx: *display_idx,
+                                    elapsed_ns,
+                                    rows_returned: rows,
+                                    result_sha256: digest,
+                                    error: None,
+                                });
+                            }
                             Err(err) => samples.push(StreamSample {
                                 stream_id,
                                 iteration: pass + 1,
                                 display_idx: *display_idx,
-                                elapsed_secs: 0.0,
+                                elapsed_ns: 0,
                                 rows_returned: 0,
                                 result_sha256: None,
                                 error: Some(err),
@@ -954,13 +1027,13 @@ fn run_engine_multistream(
         let mut samples = by_query.remove(display_idx).unwrap_or_default();
         samples.sort_by_key(|s| (s.stream_id, s.iteration));
 
-        let mut runs_secs = Vec::new();
+        let mut runs_ns: Vec<u64> = Vec::new();
         let mut stream_timings = Vec::with_capacity(samples.len());
         let mut first_err: Option<String> = None;
         let mut first_rows: Option<u64> = None;
         let mut row_mismatch: Option<String> = None;
         let mut result_sha256: Option<String> = None;
-        let mut first_pass_secs: Option<f64> = None;
+        let mut first_pass_ns: Option<u64> = None;
 
         for s in samples {
             if let Some(err) = s.error {
@@ -969,8 +1042,8 @@ fn run_engine_multistream(
                 }
                 continue;
             }
-            if first_pass_secs.is_none() && s.stream_id == 0 && s.iteration == 1 {
-                first_pass_secs = Some(s.elapsed_secs);
+            if first_pass_ns.is_none() && s.stream_id == 0 && s.iteration == 1 {
+                first_pass_ns = Some(s.elapsed_ns);
             }
             if let Some(prev) = first_rows {
                 if s.rows_returned != prev && row_mismatch.is_none() {
@@ -985,11 +1058,11 @@ fn run_engine_multistream(
             if result_sha256.is_none() && s.result_sha256.is_some() {
                 result_sha256 = s.result_sha256;
             }
-            runs_secs.push(s.elapsed_secs);
+            runs_ns.push(s.elapsed_ns);
             stream_timings.push(StreamTiming {
                 stream_id: s.stream_id,
                 iteration: s.iteration,
-                elapsed_secs: s.elapsed_secs,
+                elapsed_ns: s.elapsed_ns,
             });
         }
 
@@ -998,12 +1071,14 @@ fn run_engine_multistream(
             records.push(QueryRecord {
                 index: *display_idx,
                 category,
-                cold_secs: 0.0,
-                hot_min_secs: 0.0,
-                hot_median_secs: 0.0,
-                hot_max_secs: None,
-                runs_secs,
+                cold_ns: 0,
+                hot_min_ns: 0,
+                hot_median_ns: 0,
+                hot_max_ns: None,
+                runs_ns,
                 stream_timings,
+                per_pass_stats: Vec::new(),
+                query_stats: None,
                 rows_returned: first_rows.unwrap_or(0),
                 result_sha256,
                 verified: None,
@@ -1013,12 +1088,12 @@ fn run_engine_multistream(
             continue;
         }
 
-        let cold = first_pass_secs
-            .or_else(|| runs_secs.first().copied())
-            .unwrap_or(0.0);
-        let hot_min = runs_secs.iter().copied().reduce(f64::min).unwrap_or(cold);
-        let hot_max = runs_secs.iter().copied().reduce(f64::max).unwrap_or(cold);
-        let hot_median = median(&runs_secs);
+        let cold = first_pass_ns
+            .or_else(|| runs_ns.first().copied())
+            .unwrap_or(0);
+        let hot_min = runs_ns.iter().copied().min().unwrap_or(cold);
+        let hot_max = runs_ns.iter().copied().max().unwrap_or(cold);
+        let hot_median = median_ns(&runs_ns);
         let rows_returned = first_rows.unwrap_or(0);
         let (mut verified, mut verification_error) =
             verify_query_result(rows_returned, result_sha256.as_deref(), exp);
@@ -1037,19 +1112,27 @@ fn run_engine_multistream(
             ),
             None => String::new(),
         };
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "display-only timing output; nanosecond values fit in f64 for typical query durations"
+        )]
+        let (hot_min_s, hot_med_s, hot_max_s) =
+            (hot_min as f64 / 1e9, hot_median as f64 / 1e9, hot_max as f64 / 1e9);
         println!(
-            "  Q{display_idx:<2}  min={hot_min:7.4}s  med={hot_median:7.4}s  max={hot_max:7.4}s  rows={rows_returned}  (n={}){verify_suffix}",
-            runs_secs.len()
+            "  Q{display_idx:<2}  min={hot_min_s:7.4}s  med={hot_med_s:7.4}s  max={hot_max_s:7.4}s  rows={rows_returned}  (n={}){verify_suffix}",
+            runs_ns.len()
         );
         records.push(QueryRecord {
             index: *display_idx,
             category,
-            cold_secs: cold,
-            hot_min_secs: hot_min,
-            hot_median_secs: hot_median,
-            hot_max_secs: Some(hot_max),
-            runs_secs,
+            cold_ns: cold,
+            hot_min_ns: hot_min,
+            hot_median_ns: hot_median,
+            hot_max_ns: Some(hot_max),
+            runs_ns,
             stream_timings,
+            per_pass_stats: Vec::new(),
+            query_stats: None,
             rows_returned,
             result_sha256,
             verified,
@@ -1121,6 +1204,7 @@ pub(crate) fn run_engine(
     selected_queries: &[(usize, String)],
     load_info: Option<(f64, &str)>,
     log_dir: &Path,
+    collect_stats: bool,
 ) -> Result<RunRecord, String> {
     let hyperd_version = detect_hyperd_version(hyperd_path);
     let db_path_norm = path_for_hyperd(target_db_path.to_path_buf());
@@ -1191,7 +1275,11 @@ pub(crate) fn run_engine(
                 let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
                     .map_err(|e| e.to_string())?;
                 let endpoint = endpoint_of(&hyper)?;
-                let conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
+                let mut conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
+                if collect_stats {
+                    conn.enable_query_stats(LogFileStatsProvider::from_process(&hyper));
+                }
+                let conn = conn;
                 for (display_idx, sql) in selected_queries {
                     let category = suite
                         .queries
@@ -1228,7 +1316,11 @@ pub(crate) fn run_engine(
                     let hyper = HyperProcess::new(Some(hyperd_path), Some(&params))
                         .map_err(|e| e.to_string())?;
                     let endpoint = endpoint_of(&hyper)?;
-                    let conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
+                    let mut conn = open_db_connection(&endpoint, db_path_str, eff.timeout_secs)?;
+                    if collect_stats {
+                        conn.enable_query_stats(LogFileStatsProvider::from_process(&hyper));
+                    }
+                    let conn = conn;
                     let category = suite
                         .queries
                         .categories
@@ -1266,15 +1358,28 @@ pub(crate) fn run_engine(
 
     let ok_recs: Vec<&QueryRecord> = records.iter().filter(|q| q.error.is_none()).collect();
     let verify_failed = records.iter().filter(|q| q.verified == Some(false)).count();
-    let total_cold: f64 = ok_recs.iter().map(|q| q.cold_secs).sum();
-    let total_hot_min: f64 = ok_recs.iter().map(|q| q.hot_min_secs).sum();
-    let total_hot_med: f64 = ok_recs.iter().map(|q| q.hot_median_secs).sum();
-    let hot_mins: Vec<f64> = ok_recs.iter().map(|q| q.hot_min_secs).collect();
+    let total_cold_ns: u64 = ok_recs
+        .iter()
+        .map(|q| q.cold_ns)
+        .fold(0_u64, u64::saturating_add);
+    let total_hot_min_ns: u64 = ok_recs
+        .iter()
+        .map(|q| q.hot_min_ns)
+        .fold(0_u64, u64::saturating_add);
+    let total_hot_med_ns: u64 = ok_recs
+        .iter()
+        .map(|q| q.hot_median_ns)
+        .fold(0_u64, u64::saturating_add);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "geomean of ns values; precision loss is acceptable for summary statistics"
+    )]
+    let hot_mins_f: Vec<f64> = ok_recs.iter().map(|q| q.hot_min_ns as f64).collect();
     let summary = SummaryStats {
-        total_cold_secs: total_cold,
-        total_hot_min_secs: total_hot_min,
-        total_hot_median_secs: total_hot_med,
-        geomean_hot_min_secs: geomean(&hot_mins),
+        total_cold_ns,
+        total_hot_min_ns,
+        total_hot_median_ns: total_hot_med_ns,
+        geomean_hot_min_ns: geomean(&hot_mins_f),
         passed: ok_recs.len(),
         failed: records.len() - ok_recs.len(),
         verify_failed,
@@ -1300,15 +1405,20 @@ pub(crate) fn run_engine(
                 summary.failed
             );
         } else {
-            println!(
-                "  TOTAL ({rows_label}): cold={:.3}s  hot_min={:.3}s  hot_med={:.3}s  geomean={:.4}s  (ok={}, err={}{verify_label})",
-                summary.total_cold_secs,
-                summary.total_hot_min_secs,
-                summary.total_hot_median_secs,
-                summary.geomean_hot_min_secs,
-                summary.passed,
-                summary.failed
-            );
+            {
+                #[allow(clippy::cast_precision_loss, reason = "display-only conversion of ns u64 to f64 seconds")]
+                let (disp_cold, disp_min, disp_med) = (
+                    summary.total_cold_ns as f64 / 1e9,
+                    summary.total_hot_min_ns as f64 / 1e9,
+                    summary.total_hot_median_ns as f64 / 1e9,
+                );
+                println!(
+                    "  TOTAL ({rows_label}): cold={disp_cold:.3}s  hot_min={disp_min:.3}s  hot_med={disp_med:.3}s  geomean={:.4}s  (ok={}, err={}{verify_label})",
+                    summary.geomean_hot_min_ns / 1e9,
+                    summary.passed,
+                    summary.failed
+                );
+            }
         }
     }
 
