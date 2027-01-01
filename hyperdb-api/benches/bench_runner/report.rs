@@ -131,7 +131,8 @@ pub(crate) fn format_comparison_markdown(baseline: &RunRecord, others: &[&RunRec
     for o in others {
         let _ = write!(
             out,
-            " {} (s) | Δ vs {} |",
+            " {} (s) | Δ ({} vs {}) |",
+            first_line(&o.label),
             first_line(&o.label),
             first_line(&baseline.label)
         );

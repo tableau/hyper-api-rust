@@ -17,6 +17,14 @@ Build in release mode once:
 cargo build --release -p hyperdb-api --example bench_runner
 ```
 
+> **Linux build note:** the workspace linker config (`x86_64-unknown-linux-gnu`) requires both
+> `clang` and `mold`. If either is missing you will see a linker error at link time. Install them
+> via your package manager, or override for the build:
+>
+> ```bash
+> export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS=""
+> ```
+
 Run the built-in synthetic sample suite (or `suites/measurements/suite.toml`, which mirrors the canonical `measurements` schema and query shapes from `benches/benchmark.rs` and `benches/benchmark_suite.rs`):
 
 ```bash
@@ -126,6 +134,12 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 
 ### Load-Phase Benchmarking (`--bench-load`)
 Pass `--bench-load` (or set `[setup].benchmark_load = true`) to measure DB creation/loading per engine. Inputs are resolved/downloaded once before timing starts. Non-last engines load into temporary directories created inside `eff.db_path`'s parent directory so every engine writes to the same filesystem/storage tier, avoiding `tmpfs` vs. disk skew. Results include a `LOAD (s)` row in Markdown output and a `LOAD` column in `--list-runs`. `--skip-load` overrides `[setup].benchmark_load = true` to reuse an existing database safely.
+
+> **Tip:** suites with `keep_downloaded = false` (the default) delete the source dataset file after
+> the first run's load. On a subsequent `--bench-load` A/B run the raw file is already gone, so
+> only the pre-built `.hyper` is reused — the timings reflect a cache-warm re-load, not a true
+> cold load. To benchmark a genuine cold load (download → parse → write to disk), pass
+> `--download --bench-load` together so each run re-fetches the dataset before timing.
 
 ### Multi-Stream Throughput (`--concurrency <N>`)
 When `concurrency > 1` (cannot be combined with `--cold-mode restart`), `bench_runner` spawns `N` worker threads via `std::thread::scope`, each with its own `Connection`, coordinated by deadlock-free `SyncGate` connect and warmup barriers. Each stream executes its query list in `sequential`, `rotated` (default for `concurrency > 1`), or deterministic `shuffled` (`--stream-seed`) order. Reports include `THROUGHPUT WALL (s)`, `QPS (queries/s)`, and `streams/hr`, and `query_iterations.jsonl` records `stream_id` (`0..N-1`).
