@@ -88,6 +88,7 @@ Starting from a folder containing `suite.toml`, `bench_runner` lazily populates 
 See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unknown TOML keys are rejected (`deny_unknown_fields`).
 
 ### `[meta]`
+
 - `suite` (required), `schema_version` (required, must be `1`)
 - `upstream_repo`, `upstream_commit`, `license_notice` (printed when fetching remote URLs), `notes`
 - `readme` (multi-line string, optional) — human-readable description of how the suite runs and what it needs (disk, RAM, network, tools, runtime); print it with `--readme`
@@ -95,12 +96,14 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 - `category` (`String`), `tags` (`Vec<String>`) — generic metadata written into JSON archives and `runs.jsonl`
 
 ### `[hyper]` and `[hyper.params]`
+
 - `compression`: `"zstd"` | `"default"`
 - `transport`: `"tcp"` | `"ipc"`
 - `cold_mode`: `"none"` | `"restart"` (`restart` spawns a fresh `hyperd` per query to reset in-process caches, not the OS page cache)
 - `[hyper.params]`: key/value map passed straight to `Parameters`
 
 ### `[setup]`
+
 - `create_sql` (+ optional `create_sql_sha256`) **or** `inline_sql = [...]`
 - `dataset_placeholder`: literal substring in setup SQL replaced with the single-file dataset path
 - `{data_dir}`: placeholder replaced with the canonical directory of multi-file `[[dataset.files]]` (or `--data-dir`)
@@ -110,6 +113,7 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 - `benchmark_load`: `bool` (default `false`) — time a fresh DB load per engine (overridden by `--skip-load`)
 
 ### `[queries]`
+
 - Exactly one source:
   - `source` (+ optional `source_sha256`) with `format = "lines"` (default) or `"semicolon"` (uses the Hyper-aligned SQL splitter supporting `'...'`, `E'...'`, `"..."`, `$tag$...$tag$`, `--` comments, and non-nested `/* ... */`)
   - `files = [...]` (+ optional `files_sha256 = [...]`) for one file per query (supports multi-statement files)
@@ -125,6 +129,7 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 > **Multi-statement note for Hyper:** Hyper disables persistent `CREATE VIEW` by default (`0A000`) and rejects `CREATE TEMP VIEW` referencing attached database tables (`42P17`). For queries that use a temporary view in other engines, rewrite using a `WITH` CTE or `CREATE TEMP TABLE ... AS ...; SELECT ...; DROP TABLE ...;` (trailing `DROP` statements run best-effort even on error).
 
 ### `[dataset]`
+
 - `kind`: `"none"` | `"parquet"` | `"file"`
 - Single-file: `url`, `sha256`, `filename`, `path`
 - Multi-file: `[[dataset.files]]` entries with `{ url, sha256, filename, path }` (all entries must resolve to a single directory so `{data_dir}` stays unambiguous; duplicate filenames are rejected)
@@ -150,14 +155,17 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 ## Key Modes & Workflows
 
 ### Load-Phase Benchmarking (`--bench-load`)
+
 Pass `--bench-load` (or set `[setup].benchmark_load = true`) to measure DB creation/loading per engine. Inputs are resolved/downloaded once before timing starts. Non-last engines load into temporary directories created inside `eff.db_path`'s parent directory so every engine writes to the same filesystem/storage tier, avoiding `tmpfs` vs. disk skew. Results include a `LOAD (s)` row in Markdown output and a `LOAD` column in `--list-runs`. `--skip-load` overrides `[setup].benchmark_load = true` to reuse an existing database safely.
 
 > **Tip:** downloaded dataset files are kept by default (`keep_downloaded = true`), so repeat `--bench-load` runs reuse the local copy and need no `--download`. A suite that sets `keep_downloaded = false` deletes the source file after the first load; pass `--download --bench-load` together to re-fetch it for a true cold load (download → parse → write).
 
 ### Multi-Stream Throughput (`--concurrency <N>`)
+
 When `concurrency > 1` (cannot be combined with `--cold-mode restart`), `bench_runner` spawns `N` worker threads via `std::thread::scope`, each with its own `Connection`, coordinated by deadlock-free `SyncGate` connect and warmup barriers. Each stream executes its query list in `sequential`, `rotated` (default for `concurrency > 1`), or deterministic `shuffled` (`--stream-seed`) order. Reports include `THROUGHPUT WALL (s)`, `QPS (queries/s)`, and `streams/hr`, and `query_iterations.jsonl` records `stream_id` (`0..N-1`).
 
 ### Result Verification (`--verify`, `--strict-verify`)
+
 - Hashing runs only when `--verify` is passed or `[queries.expected."<id>"].sha256` is configured, and only on the first measured pass (`r == 0`, or `stream_id == 0 && pass == 0` in multi-stream) so hot timings are unaffected.
 - `ResultHasher` streams rows with `Sha256` in O(1) memory:
   - `unordered` (default): wrapping `u64` lane sums over per-row SHA-256 digests (order-independent; preserves duplicate rows).
@@ -166,6 +174,7 @@ When `concurrency > 1` (cannot be combined with `--cold-mode restart`), `bench_r
 - `--strict-verify` exits non-zero if any verification check fails.
 
 ### Structured History & Analysis with `hyperdb-mcp`
+
 Each saved run appends to three flat, relational JSONL tables in `<work-dir>/runs/` (if any ledger file is missing, all three are rebuilt automatically from `*.json` archives):
 
 - **`runs.jsonl`** — run metadata (`run_id`, `batch_id`, `suite`, `category`, `tags`, `notes`, `official_effective`, `unofficial_reasons`), `sysinfo` host metadata (`os`, `os_version`, `arch`, `cpus`, `physical_cpus`, `cpu_brand`, `ram_gb`, `hostname`, `machine_id`), config (`transport`, `cold_mode`, `compression`, `concurrency`, `stream_order`, `hyperd_params_json`), and summary metrics (`load_secs`, `total_*_ns`, `geomean_hot_min_ns`, `throughput_wall_secs`, `queries_per_sec`, `streams_per_hour`, `verify_failed`).
