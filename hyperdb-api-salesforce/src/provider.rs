@@ -94,6 +94,10 @@ pub struct DataCloudTokenProvider {
 fn ensure_crypto_provider() {
     static INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     INIT.get_or_init(|| {
+        #[allow(
+            deprecated,
+            reason = "ring is chosen intentionally to avoid aws-lc-rs/cmake build dependencies"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
