@@ -272,6 +272,10 @@ impl TlsConnector {
             return Ok(None);
         }
 
+        #[allow(
+            deprecated,
+            reason = "ring is chosen intentionally to avoid aws-lc-rs/cmake build dependencies"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let algorithms = provider.signature_verification_algorithms;
         let roots = tls.root_cert.as_deref().map(load_roots).transpose()?;
@@ -964,6 +968,10 @@ mod tests {
     }
 
     fn server_config(server: &TestCert, client_ca_pem: Option<&str>) -> Arc<ServerConfig> {
+        #[allow(
+            deprecated,
+            reason = "ring is chosen intentionally to avoid aws-lc-rs/cmake build dependencies"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let certs = CertificateDer::pem_slice_iter(server.cert_pem.as_bytes())
             .collect::<std::result::Result<Vec<_>, _>>()
