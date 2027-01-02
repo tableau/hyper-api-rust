@@ -51,6 +51,10 @@ pub(crate) struct MetaSection {
         reason = "accepted in suite.toml for human-readable documentation"
     )]
     pub(crate) notes: String,
+    /// Human-readable description of how the suite runs and what resources it
+    /// needs (disk, RAM, network, tools). Printed by `--readme`.
+    #[serde(default)]
+    pub(crate) readme: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -139,6 +143,10 @@ pub(crate) fn default_one() -> usize {
     1
 }
 
+fn default_scale_factor() -> String {
+    "1".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -210,6 +218,29 @@ pub(crate) struct DatasetFile {
     pub(crate) path: String,
 }
 
+/// `[dataset.generator]`: an external tool that produces the dataset files
+/// (for example `tpchgen-cli` for TPC-H). Output is cached per scale factor
+/// under `<work-dir>/data/sf<scale_factor>/`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GeneratorSection {
+    /// Executable name (looked up on `PATH`, then `~/.cargo/bin`).
+    pub(crate) command: String,
+    /// Arguments. `{scale_factor}` and `{output_dir}` are substituted.
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    /// Default scale factor (digits and `.` only); `--scale-factor` overrides it.
+    #[serde(default = "default_scale_factor")]
+    pub(crate) scale_factor: String,
+    /// Files the generator must produce inside `{output_dir}`. The cache is
+    /// considered complete only when all of them exist.
+    pub(crate) outputs: Vec<String>,
+    /// crates.io crate to `cargo install --locked` when `command` is missing
+    /// (only attempted with `--download`). Empty = never auto-install.
+    #[serde(default)]
+    pub(crate) install_crate: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetSection {
@@ -225,6 +256,8 @@ pub(crate) struct DatasetSection {
     pub(crate) path: String,
     #[serde(default)]
     pub(crate) files: Vec<DatasetFile>,
+    #[serde(default)]
+    pub(crate) generator: Option<GeneratorSection>,
     #[serde(default)]
     pub(crate) db_filename: String,
     #[serde(default = "default_true")]
@@ -372,6 +405,7 @@ pub(crate) struct CliArgs {
     pub(crate) data_override: Option<PathBuf>,
     pub(crate) data_dir_override: Option<PathBuf>,
     pub(crate) rows_override: Option<u64>,
+    pub(crate) scale_factor_override: Option<String>,
     pub(crate) queries_override: Option<String>,
     pub(crate) runs_override: Option<usize>,
     pub(crate) warmup_override: Option<usize>,
@@ -398,6 +432,7 @@ pub(crate) struct CliArgs {
     pub(crate) compare: Option<String>,
     pub(crate) diff: Option<(String, String)>,
     pub(crate) list_runs: bool,
+    pub(crate) show_readme: bool,
     pub(crate) rebuild_tables: bool,
     pub(crate) tags: Vec<String>,
     pub(crate) notes: Option<String>,
@@ -416,6 +451,8 @@ pub(crate) struct EffectiveRunConfig {
     pub(crate) history_dir: PathBuf,
     pub(crate) sql_dir: PathBuf,
     pub(crate) data_dir: PathBuf,
+    /// Effective scale factor when `[dataset.generator]` is configured.
+    pub(crate) scale_factor: Option<String>,
     pub(crate) db_path: PathBuf,
     pub(crate) transport: TransportMode,
     pub(crate) cold_mode: ColdMode,
@@ -536,6 +573,22 @@ pub(crate) fn load_suite_config(raw_path: &Path) -> Result<(PathBuf, SuiteConfig
     validate_suite_config(&suite)?;
     let abs_path = path_for_hyperd(fs::canonicalize(&config_path).unwrap_or(config_path));
     Ok((abs_path, suite))
+}
+
+/// Scale factors become directory names (`sf<N>`), so accept only digits and
+/// a single `.` (e.g. `1`, `10`, `0.1`).
+pub(crate) fn validate_scale_factor(sf: &str) -> Result<(), String> {
+    let ok = !sf.is_empty()
+        && sf.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && sf.matches('.').count() <= 1
+        && sf.chars().any(|c| c.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid scale factor '{sf}' (expected digits with an optional '.', e.g. 1, 10, 0.1)"
+        ))
+    }
 }
 
 fn validate_single_filename(field: &str, value: &str) -> Result<(), String> {
@@ -673,12 +726,32 @@ pub(crate) fn validate_suite_config(suite: &SuiteConfig) -> Result<(), String> {
     if let Some(kind) = &suite.dataset.kind {
         match kind.to_ascii_lowercase().as_str() {
             "none" | "parquet" | "file" => {}
+            "generator" => {
+                if suite.dataset.generator.is_none() {
+                    return Err(
+                        "[dataset].kind = \"generator\" requires a [dataset.generator] section"
+                            .to_string(),
+                    );
+                }
+            }
             other => {
                 return Err(format!(
-                    "invalid [dataset].kind: '{other}' (expected none|parquet|file)"
+                    "invalid [dataset].kind: '{other}' (expected none|parquet|file|generator)"
                 ));
             }
         }
+    }
+    if let Some(g) = &suite.dataset.generator {
+        if g.command.trim().is_empty() {
+            return Err("[dataset.generator].command must not be empty".to_string());
+        }
+        if g.outputs.is_empty() {
+            return Err("[dataset.generator].outputs must list the expected files".to_string());
+        }
+        for o in &g.outputs {
+            validate_single_filename("[dataset.generator].outputs", o)?;
+        }
+        validate_scale_factor(&g.scale_factor)?;
     }
     if !suite.dataset.url.is_empty() && !is_url(&suite.dataset.url) {
         return Err(format!(
@@ -794,10 +867,27 @@ pub(crate) fn resolve_effective_config(
         .clone()
         .unwrap_or_else(|| work_dir.join("runs"));
 
+    let scale_factor = if let Some(g) = &suite.dataset.generator {
+        let sf = cli
+            .scale_factor_override
+            .clone()
+            .unwrap_or_else(|| g.scale_factor.clone());
+        validate_scale_factor(&sf)?;
+        Some(sf)
+    } else if cli.scale_factor_override.is_some() {
+        return Err("--scale-factor requires a [dataset.generator] section".to_string());
+    } else {
+        None
+    };
+
     let db_path = if let Some(db) = &cli.db_override {
         db.clone()
     } else if !suite.dataset.db_filename.is_empty() {
-        data_dir.join(&suite.dataset.db_filename)
+        let name = match &scale_factor {
+            Some(sf) => suite.dataset.db_filename.replace("{scale_factor}", sf),
+            None => suite.dataset.db_filename.clone(),
+        };
+        data_dir.join(name)
     } else {
         data_dir.join(format!("{}.hyper", sanitize_filename(&suite.meta.suite)))
     };
@@ -893,6 +983,7 @@ pub(crate) fn resolve_effective_config(
         history_dir,
         sql_dir,
         data_dir,
+        scale_factor,
         db_path,
         transport,
         cold_mode,
@@ -918,6 +1009,28 @@ pub(crate) fn resolve_effective_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_factor_validation() {
+        for ok in ["1", "10", "0.1", "100"] {
+            assert!(validate_scale_factor(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "1.2.3", "../1", "1e3", "-1", "1/2"] {
+            assert!(validate_scale_factor(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn generator_section_parses_with_defaults() {
+        let d: DatasetSection = toml::from_str(
+            "kind = \"generator\"\n[generator]\ncommand = \"tpchgen-cli\"\noutputs = [\"a.parquet\"]",
+        )
+        .unwrap();
+        let g = d.generator.unwrap();
+        assert_eq!(g.scale_factor, "1");
+        assert!(g.args.is_empty());
+        assert!(g.install_crate.is_empty());
+    }
 
     #[test]
     fn keep_downloaded_defaults_to_true_when_unspecified() {

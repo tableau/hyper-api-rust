@@ -90,6 +90,7 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 ### `[meta]`
 - `suite` (required), `schema_version` (required, must be `1`)
 - `upstream_repo`, `upstream_commit`, `license_notice` (printed when fetching remote URLs), `notes`
+- `readme` (multi-line string, optional) — human-readable description of how the suite runs and what it needs (disk, RAM, network, tools, runtime); print it with `--readme`
 - `official` (`bool`, default `false`) — CLI overrides (`--param`, `--rows`, `--data`, `--data-dir`, `--db`, `--concurrency`) or query subsets automatically mark a run unofficial
 - `category` (`String`), `tags` (`Vec<String>`) — generic metadata written into JSON archives and `runs.jsonl`
 
@@ -129,6 +130,22 @@ See [sample/suite.toml](suites/sample/suite.toml) for a working example. All unk
 - Multi-file: `[[dataset.files]]` entries with `{ url, sha256, filename, path }` (all entries must resolve to a single directory so `{data_dir}` stays unambiguous; duplicate filenames are rejected)
 - `db_filename`: cached `.hyper` file name inside `<work-dir>/data/`
 - `keep_downloaded`: `bool` (default `true`: downloaded files are kept so later runs and `--bench-load` A/Bs reuse them without re-downloading; set `false` to delete files freshly downloaded by the current run, only after all engines finish loading, to save disk space)
+- Generated: `kind = "generator"` plus a `[dataset.generator]` table runs an external tool (e.g. `tpchgen-cli` for TPC-H) and caches its output per scale factor:
+
+  ```toml
+  [dataset]
+  kind = "generator"
+  db_filename = "tpch_sf{scale_factor}.hyper"   # {scale_factor} is substituted
+
+  [dataset.generator]
+  command = "tpchgen-cli"
+  install_crate = "tpchgen-cli@4.0.0"   # optional: `cargo install --locked` this if `command` is missing
+  scale_factor = "1"                     # default; override with --scale-factor
+  args = ["parquet", "-s", "{scale_factor}", "--output-dir", "{output_dir}"]
+  outputs = ["lineitem.parquet", "orders.parquet"]   # cache is complete only if all exist
+  ```
+
+  Output lands in `<work-dir>/data/sf<scale_factor>/` and `{data_dir}` in the setup SQL expands to that directory. A `.generated` marker is written only after the tool succeeds, so an interrupted run is regenerated, never reused. Cached output is reused offline; generating (and installing a missing tool) requires `--download`. The tool is looked up on `PATH`, then `$CARGO_HOME/bin` / `~/.cargo/bin`. Pin the crate version in `install_crate` when the tool's CLI can change between releases. `--data-dir` bypasses the generator entirely.
 
 ## Key Modes & Workflows
 
@@ -187,6 +204,7 @@ ORDER BY pct_delta DESC;
 | `--db <PATH>` | Override cached `.hyper` DB path. |
 | `--data <PATH>` | Override single local dataset file path. |
 | `--data-dir <DIR>` | Override directory for multi-file datasets (`{data_dir}`). |
+| `--scale-factor <SF>` | Override `[dataset.generator].scale_factor` (e.g. `1`, `10`, `0.1`); also selects the cache directory and `{scale_factor}` in `db_filename`. |
 | `--rows <N>` | Override `[setup].rows` for `{rows}` substitution. |
 | `--hyperd [LABEL=]<PATH>` | Path to a `hyperd` binary (repeatable; defaults to `HYPERD_PATH` or `.hyperd/current/hyperd`). |
 | `--hyperd-version [LABEL=]<VERSION>` | Released `hyperd` version from `.hyperd/<VERSION>/` or `<work-dir>/hyperd/<VERSION>/` (repeatable; mixes with `--hyperd`). |
@@ -211,6 +229,7 @@ ORDER BY pct_delta DESC;
 | `--compare <TARGET>` | Compare against `latest`, id, label, version, or JSON path. |
 | `--diff <BASE> <CAND>` | Compare two saved runs offline and exit. |
 | `--list-runs` | List saved runs in history directory and exit. |
+| `--readme` | Print the suite's `[meta].readme` (how it runs, what resources it needs) and exit. |
 | `--rebuild-tables` | Rebuild flat JSONL ledgers from saved `*.json` runs and exit. |
 | `--tag <TAG>` | Attach a tag to the saved run (repeatable). |
 | `--notes <TEXT>` | Attach a free-text note to the saved run. |

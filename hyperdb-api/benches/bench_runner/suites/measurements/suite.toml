@@ -44,6 +44,27 @@ official = false
 category = "canonical"
 tags = ["measurements", "synthetic", "streaming", "scan", "aggregation"]
 notes = "Matches the canonical 24-byte/row measurements schema, deterministic data, and query shapes from benches/benchmark.rs and benches/benchmark_suite.rs."
+readme = """
+Synthetic "measurements" workload: one table of 24-byte rows, generated
+server-side by Hyper with GENERATE_SERIES (no downloads, no external data).
+
+WHAT RUNS
+  7 queries: full scan, filtered scan, wide filtered scan, 3 aggregations
+  (GROUP BY), and a sort top-k. 3 passes each, no warmup (first = "cold", hot
+  min/median from the other 2); result caches disabled. Client-side insert APIs are NOT measured here (see
+  benches/benchmark_suite.rs).
+
+RESOURCES
+  Rows:     10,000,000 by default; --rows N to change (e.g. 100000000).
+  Raw size: about 24 bytes per row (240 MB at 10M, 2.4 GB at 100M) before
+            Hyper's own compression; the .hyper file is written to data/.
+  Network:  none (unless you use --download for a --hyperd-version A/B, which
+            fetches hyperd from PyPI).
+  Runtime:  seconds at 10M rows; the 100M-row load dominates at larger sizes.
+
+USEFUL FLAGS
+  --rows <N>, --concurrency <N>, --transport ipc, --bench-load
+"""
 
 [hyper]
 compression = "default"

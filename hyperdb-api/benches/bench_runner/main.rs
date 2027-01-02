@@ -112,6 +112,7 @@ WORKSPACE & SETUP OPTIONS:
   --data <PATH>             Override single local dataset file path
   --data-dir <DIR>          Override directory for multi-file datasets ({{data_dir}})
   --rows <N>                Override [setup].rows for {{rows}} substitution
+  --scale-factor <SF>       Override [dataset.generator].scale_factor (e.g. 1, 10, 0.1)
 
 ENGINE OPTIONS:
   --hyperd [LABEL=]<PATH>   Path to hyperd binary (repeatable for A/B/C runs;
@@ -152,6 +153,7 @@ HISTORY & COMPARISON OPTIONS:
   --compare <TARGET>        Compare against 'latest', id, label, version, or JSON path
   --diff <BASE> <CAND>      Compare two saved runs without starting hyperd and exit
   --list-runs               List saved runs in history directory and exit
+  --readme                  Print the suite's [meta].readme (how it runs, resources needed) and exit
   --rebuild-tables          Rebuild flat JSONL ledgers (runs.jsonl, query_results.jsonl,
                             query_iterations.jsonl) from saved *.json runs and exit
   --tag <TAG>               Attach a tag to the saved run (repeatable)
@@ -173,6 +175,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut data_override = None;
     let mut data_dir_override = None;
     let mut rows_override = None;
+    let mut scale_factor_override = None;
     let mut queries_override = None;
     let mut runs_override = None;
     let mut warmup_override = None;
@@ -199,6 +202,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut compare = None;
     let mut diff = None;
     let mut list_runs = false;
+    let mut show_readme = false;
     let mut rebuild_tables = false;
     let mut tags = Vec::new();
     let mut notes = None;
@@ -252,6 +256,9 @@ fn parse_args() -> Result<CliArgs, String> {
                     v.parse()
                         .map_err(|_| format!("invalid --rows value: {v}"))?,
                 );
+            }
+            "--scale-factor" => {
+                scale_factor_override = Some(args.next().ok_or("--scale-factor requires a value")?);
             }
             "--queries" => {
                 queries_override = Some(args.next().ok_or("--queries requires a spec")?);
@@ -358,6 +365,7 @@ fn parse_args() -> Result<CliArgs, String> {
                 diff = Some((base, cand));
             }
             "--list-runs" => list_runs = true,
+            "--readme" => show_readme = true,
             "--rebuild-tables" => rebuild_tables = true,
             "--tag" => {
                 let v = args.next().ok_or("--tag requires a value")?;
@@ -422,6 +430,7 @@ fn parse_args() -> Result<CliArgs, String> {
         data_override,
         data_dir_override,
         rows_override,
+        scale_factor_override,
         queries_override,
         runs_override,
         warmup_override,
@@ -448,6 +457,7 @@ fn parse_args() -> Result<CliArgs, String> {
         compare,
         diff,
         list_runs,
+        show_readme,
         rebuild_tables,
         tags,
         notes,
@@ -460,6 +470,14 @@ fn parse_args() -> Result<CliArgs, String> {
 fn run_main() -> Result<(), String> {
     let cli = parse_args()?;
     let (config_path, suite) = load_suite_config(&cli.config)?;
+    if cli.show_readme {
+        if suite.meta.readme.trim().is_empty() {
+            println!("Suite '{}' has no [meta].readme.", suite.meta.suite);
+        } else {
+            println!("{}", suite.meta.readme.trim_end());
+        }
+        return Ok(());
+    }
     let mut eff = resolve_effective_config(&config_path, &suite, &cli)?;
 
     if cli.list_runs {

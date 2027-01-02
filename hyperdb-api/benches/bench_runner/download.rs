@@ -731,6 +731,161 @@ pub(crate) fn resolve_dataset_files(
     ))
 }
 
+/// Directory a generator's output is cached in: `<data_dir>/sf<scale_factor>`.
+pub(crate) fn generator_output_dir(eff: &EffectiveRunConfig) -> Option<PathBuf> {
+    eff.scale_factor
+        .as_ref()
+        .map(|sf| eff.data_dir.join(format!("sf{sf}")))
+}
+
+/// Marker written only after a generator run fully succeeds, so an interrupted
+/// run (Ctrl-C, disk full) is never mistaken for a complete cache.
+const GENERATOR_MARKER: &str = ".generated";
+
+fn generator_is_cached(dir: &Path, outputs: &[String]) -> bool {
+    dir.join(GENERATOR_MARKER).is_file() && outputs.iter().all(|o| dir.join(o).is_file())
+}
+
+fn substitute_generator_args(args: &[String], scale_factor: &str, output_dir: &str) -> Vec<String> {
+    args.iter()
+        .map(|a| {
+            a.replace("{scale_factor}", scale_factor)
+                .replace("{output_dir}", output_dir)
+        })
+        .collect()
+}
+
+/// Finds `command` on `PATH`, falling back to `$CARGO_HOME/bin` (or
+/// `~/.cargo/bin`) because `cargo install` targets often aren't on `PATH`.
+fn find_generator_tool(command: &str) -> Option<PathBuf> {
+    let direct = Path::new(command);
+    if direct.components().count() > 1 {
+        return direct.is_file().then(|| direct.to_path_buf());
+    }
+    let exe = if cfg!(windows) {
+        format!("{command}.exe")
+    } else {
+        command.to_string()
+    };
+    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
+        .map(|p| env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(ch) = env::var_os("CARGO_HOME") {
+        dirs.push(PathBuf::from(ch).join("bin"));
+    } else if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
+        dirs.push(PathBuf::from(home).join(".cargo").join("bin"));
+    }
+    dirs.into_iter().map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
+/// Ensures the generator's output for the effective scale factor exists and
+/// returns the directory holding it (the `{data_dir}` for setup SQL).
+///
+/// Cached output is reused offline. Generating — and installing a missing
+/// tool with `cargo install --locked` — only happens with `--download`.
+pub(crate) fn resolve_generated_dataset(
+    suite: &SuiteConfig,
+    cli: &CliArgs,
+    eff: &EffectiveRunConfig,
+) -> Result<PathBuf, String> {
+    let g = suite
+        .dataset
+        .generator
+        .as_ref()
+        .ok_or("no [dataset.generator] configured")?;
+    let sf = eff
+        .scale_factor
+        .as_deref()
+        .ok_or("scale factor not resolved")?;
+    let dir = generator_output_dir(eff).ok_or("scale factor not resolved")?;
+
+    if generator_is_cached(&dir, &g.outputs) {
+        println!("Using cached generated dataset: {}", dir.display());
+        return Ok(dir);
+    }
+    if !cli.download {
+        return Err(format!(
+            "generated dataset for scale factor {sf} not found in '{}'.\n  Pass --download to generate it with '{}' (installing the tool if needed), or provide --data-dir <DIR>.",
+            dir.display(),
+            g.command
+        ));
+    }
+
+    let tool = match find_generator_tool(&g.command) {
+        Some(t) => t,
+        None if !g.install_crate.is_empty() => {
+            println!(
+                "Generator '{}' not found; installing crate '{}' with cargo install --locked ...",
+                g.command, g.install_crate
+            );
+            let status = Command::new("cargo")
+                .args(["install", "--locked", &g.install_crate])
+                .status()
+                .map_err(|e| format!("failed to run cargo install {}: {e}", g.install_crate))?;
+            if !status.success() {
+                return Err(format!(
+                    "cargo install {} failed ({status})",
+                    g.install_crate
+                ));
+            }
+            find_generator_tool(&g.command).ok_or_else(|| {
+                format!(
+                    "installed '{}' but '{}' is still not on PATH or in ~/.cargo/bin",
+                    g.install_crate, g.command
+                )
+            })?
+        }
+        None => {
+            return Err(format!(
+                "generator tool '{}' not found on PATH or in ~/.cargo/bin",
+                g.command
+            ));
+        }
+    };
+
+    // Start from an empty directory so stale partial output can't leak in.
+    if dir.exists() {
+        fs::remove_dir_all(&dir)
+            .map_err(|e| format!("failed to clear '{}': {e}", dir.display()))?;
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create '{}': {e}", dir.display()))?;
+    let dir_str = path_to_str(&dir)?.to_string();
+    let args = substitute_generator_args(&g.args, sf, &dir_str);
+    println!(
+        "Generating dataset (scale factor {sf}): {} {}",
+        tool.display(),
+        args.join(" ")
+    );
+    let started = std::time::Instant::now();
+    let status = Command::new(&tool)
+        .args(&args)
+        .status()
+        .map_err(|e| format!("failed to run '{}': {e}", tool.display()))?;
+    if !status.success() {
+        let hint = if g.install_crate.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n  If '{}' is an incompatible version, run: cargo install --locked --force {}",
+                tool.display(),
+                g.install_crate
+            )
+        };
+        return Err(format!("generator '{}' failed ({status}){hint}", g.command));
+    }
+    for o in &g.outputs {
+        if !dir.join(o).is_file() {
+            return Err(format!(
+                "generator finished but expected output '{o}' is missing from '{}'",
+                dir.display()
+            ));
+        }
+    }
+    write_file_with_dirs(&dir.join(GENERATOR_MARKER), &format!("{sf}\n"))?;
+    println!("Generated in {:.1}s", started.elapsed().as_secs_f64());
+    Ok(dir)
+}
+
 pub(crate) fn cleanup_downloaded_datasets(suite: &SuiteConfig, paths: &[PathBuf]) {
     if suite.dataset.keep_downloaded {
         return;
@@ -744,6 +899,34 @@ pub(crate) fn cleanup_downloaded_datasets(suite: &SuiteConfig, paths: &[PathBuf]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generator_args_substitute_placeholders() {
+        let args = vec![
+            "-s".to_string(),
+            "{scale_factor}".to_string(),
+            "--output-dir={output_dir}".to_string(),
+        ];
+        assert_eq!(
+            substitute_generator_args(&args, "10", "/tmp/sf10"),
+            ["-s", "10", "--output-dir=/tmp/sf10"]
+        );
+    }
+
+    #[test]
+    fn generator_cache_requires_marker_and_all_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outs = vec!["a.parquet".to_string(), "b.parquet".to_string()];
+        assert!(!generator_is_cached(tmp.path(), &outs));
+        fs::write(tmp.path().join("a.parquet"), b"x").unwrap();
+        fs::write(tmp.path().join("b.parquet"), b"x").unwrap();
+        // Outputs alone (an interrupted run) must not count as cached.
+        assert!(!generator_is_cached(tmp.path(), &outs));
+        fs::write(tmp.path().join(GENERATOR_MARKER), b"1").unwrap();
+        assert!(generator_is_cached(tmp.path(), &outs));
+        fs::remove_file(tmp.path().join("b.parquet")).unwrap();
+        assert!(!generator_is_cached(tmp.path(), &outs));
+    }
 
     #[test]
     fn url_basename_rejects_dot_segments() {

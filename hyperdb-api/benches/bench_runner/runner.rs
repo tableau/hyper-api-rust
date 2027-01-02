@@ -22,7 +22,7 @@ use crate::config::{
 };
 use crate::download::{
     detect_hyperd_version, hex_encode, path_for_hyperd, path_to_str, resolve_dataset_file,
-    resolve_dataset_files,
+    resolve_dataset_files, resolve_generated_dataset,
 };
 use crate::history::{
     MachineInfo, QueryRecord, QueryStatsRecord, RunRecord, StreamTiming, SummaryStats,
@@ -448,6 +448,12 @@ pub(crate) fn prepare_load_plan(
     if !suite.dataset.files.is_empty() {
         let (dir, dl) = resolve_dataset_files(suite, cli, eff)?;
         downloaded_datasets.extend(dl);
+        let abs = fs::canonicalize(&dir)
+            .map_err(|e| format!("cannot resolve data dir '{}': {e}", dir.display()))?;
+        let norm = path_for_hyperd(abs);
+        data_dir_str = path_to_str(&norm)?.replace('\'', "''");
+    } else if suite.dataset.generator.is_some() && cli.data_dir_override.is_none() {
+        let dir = resolve_generated_dataset(suite, cli, eff)?;
         let abs = fs::canonicalize(&dir)
             .map_err(|e| format!("cannot resolve data dir '{}': {e}", dir.display()))?;
         let norm = path_for_hyperd(abs);

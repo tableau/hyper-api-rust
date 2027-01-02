@@ -15,6 +15,13 @@ official = false
 category = "synthetic"
 tags = ["in-memory-gen", "olap"]
 notes = "Synthetic MIT/Apache-2.0 sample suite demonstrating bench_runner features."
+readme = """
+Tiny self-contained synthetic suite for trying bench_runner.
+
+  100,000 generated rows, inline SQL, no downloads or external tools.
+  Disk: a few MB in data/. Network: none. Runtime: about a second.
+  Use it to smoke-test the runner; do not draw performance conclusions.
+"""
 
 [hyper]
 compression = "zstd"

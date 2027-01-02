@@ -1,0 +1,92 @@
+# Copyright (c) 2026, Salesforce, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# TPC-H suite for `bench_runner`. Data is produced by `tpchgen-cli` and cached
+# per scale factor, so it is generated once and reused.
+#
+# Examples:
+#   # First run: generates SF1 (installing tpchgen-cli if missing), loads, times.
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/tpch/suite.toml --download
+#
+#   # Later runs reuse the cached data and database (no --download needed):
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/tpch/suite.toml
+#
+#   # Scale factor 10 (separate cache and database):
+#   ... --scale-factor 10 --download
+
+[meta]
+suite = "tpch"
+schema_version = 1
+official = false
+category = "olap"
+tags = ["tpch", "decision-support", "join", "aggregation"]
+notes = "TPC-H Q1-Q22 on tpchgen-cli generated data. Unofficial: not a TPC result."
+readme = """
+TPC-H (decision support) on Hyper.
+
+WHAT RUNS
+  Queries: all 22 TPC-H queries (Q1-Q22) with the spec's validation
+  parameters; positional Q<n> is TPC-H Q<n>. Q11 derives the scale factor from
+  the supplier count and Q15's view is a CTE. Each query runs 3 passes, no
+  warmup: the first is reported as "cold", hot min/median come from the other
+  2. Result caches are disabled so runs measure execution, not caching.
+  SF1 was spot-checked against the spec's reference answers: values for Q1,
+  Q6, Q14 and Q17, and result row counts for the other queries.
+  Results are unofficial and not comparable with published TPC-H results.
+
+HOW IT RUNS
+  1. tpchgen-cli writes 8 Parquet files (one per table) for the scale factor.
+  2. create.sql loads them into a .hyper file with external() + CREATE TABLE AS.
+  3. Queries run over TCP on one connection, streaming results.
+  Only Hyper's SQL is timed for queries; generation and loading are setup.
+
+RESOURCES (measured at SF1, Apple M-series; larger scale factors grow roughly
+linearly, so SF10 is about 10x — estimate, not measured)
+  Generator:  tpchgen-cli 4.x from crates.io (auto-installed with --download
+              via `cargo install --locked`; needs a Rust toolchain and network
+              the first time). Generation ~1.5 s at SF1.
+  Disk SF1:   ~345 MB Parquet + ~430 MB .hyper = ~0.8 GB (kept for reuse).
+  Load SF1:   ~1.5 s.
+  Network:    only for installing the generator; none for running.
+  Cache:      data/sf<N>/ (Parquet) and data/tpch_sf<N>.hyper under the work
+              dir. Delete a sf<N> directory to force regeneration.
+
+USEFUL FLAGS
+  --download           allow generating data / installing the generator
+  --scale-factor <SF>  1 (default), 10, 0.1, ...; cached separately
+  --data-dir <DIR>     use existing Parquet files, skipping the generator
+"""
+
+[hyper]
+compression = "default"
+transport = "tcp"
+cold_mode = "none"
+
+[hyper.params]
+query_result_cache_probe = "false"
+query_result_cache_store = "false"
+enable_expression_result_cache = "true"
+
+[setup]
+create_sql = "create.sql"
+row_count_sql = "SELECT COUNT(*) FROM lineitem"
+
+[queries]
+source = "queries.sql"
+index_base = 1
+include = "all"
+warmup_runs = 0
+runs = 3
+
+[dataset]
+kind = "generator"
+db_filename = "tpch_sf{scale_factor}.hyper"
+
+[dataset.generator]
+command = "tpchgen-cli"
+install_crate = "tpchgen-cli@4.0.0"   # CLI syntax differs across majors; pin what args below target
+scale_factor = "1"
+args = ["parquet", "-s", "{scale_factor}", "--output-dir", "{output_dir}"]
+outputs = ["region.parquet", "nation.parquet", "supplier.parquet", "customer.parquet", "part.parquet", "partsupp.parquet", "orders.parquet", "lineitem.parquet"]
