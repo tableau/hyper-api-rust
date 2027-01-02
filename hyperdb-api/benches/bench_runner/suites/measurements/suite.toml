@@ -1,0 +1,116 @@
+# Copyright (c) 2026, Salesforce, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Canonical `measurements` benchmark suite for `bench_runner`, matching the
+# deterministic schema, data generator, and query shapes from `benches/common.rs`,
+# `benches/benchmark.rs`, and `benches/benchmark_suite.rs`.
+#
+# Note: `bench_runner` loads data server-side via SQL `GENERATE_SERIES` and
+# measures SQL load + streaming query execution. Client-side Rust insert API
+# paths (`Inserter`, `ChunkSender`, `AsyncArrowInserter`) remain covered by
+# `benches/benchmark_suite.rs`.
+#
+# Examples:
+#   # Default 10M rows (matches benchmark.rs / benchmark_suite.rs default):
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml
+#
+#   # 100M rows, A/B compare two released hyperd versions:
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml \
+#     --rows 100000000 --download \
+#     --hyperd-version old=0.0.26479 --hyperd-version new=0.0.27579 \
+#     --verify --markdown comparison.md
+#
+#   # Fast smoke run with load-phase timing and strict verification:
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml \
+#     --rows 100000 --runs 2 --bench-load --verify --strict-verify
+#
+#   # Parallel streaming scans (4 concurrent connections):
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml \
+#     --concurrency 4
+#
+#   # IPC (Unix Domain Socket / Named Pipe) instead of TCP:
+#   ./target/release/examples/bench_runner \
+#     --config hyperdb-api/benches/bench_runner/suites/measurements/suite.toml \
+#     --transport ipc
+
+[meta]
+suite = "measurements"
+schema_version = 1
+official = false
+category = "canonical"
+tags = ["measurements", "synthetic", "streaming", "scan", "aggregation"]
+notes = "Matches the canonical 24-byte/row measurements schema, deterministic data, and query shapes from benches/benchmark.rs and benches/benchmark_suite.rs."
+readme = """
+Synthetic "measurements" workload: one table of 24-byte rows, generated
+server-side by Hyper with GENERATE_SERIES (no downloads, no external data).
+
+WHAT RUNS
+  7 queries: full scan, filtered scan, wide filtered scan, 3 aggregations
+  (GROUP BY), and a sort top-k. 3 passes each, no warmup (first = "cold", hot
+  min/median from the other 2); result caches disabled. Client-side insert APIs are NOT measured here (see
+  benches/benchmark_suite.rs).
+
+RESOURCES
+  Rows:     10,000,000 by default; --rows N to change (e.g. 100000000).
+  Raw size: about 24 bytes per row (240 MB at 10M, 2.4 GB at 100M) before
+            Hyper's own compression; the .hyper file is written to data/.
+  Network:  none (unless you use --download for a --hyperd-version A/B, which
+            fetches hyperd from PyPI).
+  Runtime:  seconds at 10M rows; the 100M-row load dominates at larger sizes.
+
+USEFUL FLAGS
+  --rows <N>, --concurrency <N>, --transport ipc, --bench-load
+"""
+
+[hyper]
+compression = "default"
+transport = "tcp"
+cold_mode = "none"
+
+[hyper.params]
+query_result_cache_probe = "false"
+query_result_cache_store = "false"
+enable_expression_result_cache = "true"
+
+[setup]
+create_sql = "create.sql"
+rows = 10000000
+row_count_sql = "SELECT COUNT(*) FROM measurements"
+
+[queries]
+source = "queries.sql"
+format = "semicolon"
+index_base = 1
+include = "all"
+warmup_runs = 0
+runs = 3
+timeout_secs = 0
+
+[queries.categories]
+"1" = "full-scan"
+"2" = "filtered-scan"
+"3" = "filtered-wide"
+"4" = "aggregation"
+"5" = "aggregation"
+"6" = "aggregation"
+"7" = "sort-topk"
+
+[queries.expected."4"]
+rows = 10
+
+[queries.expected."5"]
+rows = 10
+
+[queries.expected."6"]
+rows = 10
+
+[queries.expected."7"]
+rows = 5
+
+[dataset]
+kind = "none"
+db_filename = "measurements.hyper"

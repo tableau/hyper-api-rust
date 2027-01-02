@@ -491,11 +491,36 @@ fn extract_match_tokens(normalized_sql: &str) -> Vec<String> {
         .collect()
 }
 
+/// Strips leading `-- ...` and `/* ... */` comments (and whitespace) from `sql`.
+///
+/// Hyper drops leading comments when it rewrites a statement for its execution
+/// `query-end` entry, but keeps them in the PREPARE entry, so an unstripped
+/// comment makes only the PREPARE entry match.
+fn strip_leading_comments(sql: &str) -> &str {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after
+                .split_once("*/")
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else {
+            return rest;
+        }
+    }
+}
+
 /// Normalizes SQL text for matching against truncated log entries.
 ///
 /// Lowercases and collapses whitespace so that `SELECT * FROM Test` matches
 /// `select * from "db"."public"."test"`.
 fn normalize_for_matching(sql: &str) -> String {
+    let sql = strip_leading_comments(sql);
     let mut result = String::with_capacity(sql.len());
     let mut prev_was_space = false;
     for c in sql.chars() {
@@ -637,6 +662,19 @@ mod tests {
         assert!(prefix.len() <= 80);
         assert_eq!(prefix, "a".repeat(79));
         assert_eq!(log_prefix("SELECT 1"), "SELECT 1");
+    }
+
+    #[test]
+    fn leading_comments_are_ignored_when_matching() {
+        assert_eq!(
+            normalize_for_matching("-- license\n/* block */\n  SELECT  1"),
+            "select 1"
+        );
+        assert_eq!(normalize_for_matching("-- only a comment"), "");
+        assert_eq!(
+            normalize_for_matching("SELECT 1 -- trailing"),
+            "select 1 -- trailing"
+        );
     }
 
     #[test]

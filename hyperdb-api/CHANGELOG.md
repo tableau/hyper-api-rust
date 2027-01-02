@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `LogFileStatsProvider` now ignores leading SQL comments when matching a query to its `query-end` log entry. Previously a statement starting with a `--` or `/* */` comment matched only Hyper's PREPARE entry, so `QueryStats` reported near-zero CPU/memory and no plan-cache status instead of the execution entry's values.
+
 ## [1.0.0] - 2026-12-28
 
 ### Changed
